@@ -1,0 +1,233 @@
+---
+# OpenShift Virtualization guest.
+# Runs on the bastion (localhost). Does not read hypervisor topology and
+# does not accept vm_*=auto. Defaults match the lab KVM guest:
+# 2 sockets x 19 cores x 2 threads, 274 GiB, 2 NUMA nodes, 300Gi disks.
+
+- name: Resolve OpenShift CPU and memory
+  ansible.builtin.set_fact:
+    vm_vcpus: "{{ ocp_vcpus if (vm_vcpus | string) == 'auto' else vm_vcpus }}"
+    vm_sockets: "{{ ocp_sockets if (vm_sockets | string) == 'auto' else vm_sockets }}"
+    vm_cores_per_socket: "{{ ocp_cores_per_socket if (vm_cores_per_socket | string) == 'auto' else vm_cores_per_socket }}"
+    vm_threads_per_core: "{{ ocp_threads_per_core if (vm_threads_per_core | string) == 'auto' else vm_threads_per_core }}"
+    vm_memory_mib: "{{ ocp_memory_mib if (vm_memory_mib | string) == 'auto' else vm_memory_mib }}"
+    vm_numa_nodes: "{{ ocp_numa_nodes if (vm_numa_nodes | string) == 'auto' else vm_numa_nodes }}"
+    vm_numa_memory_mib: "{{ ocp_numa_memory_mib if (vm_numa_memory_mib | string) == 'auto' else vm_numa_memory_mib }}"
+
+# New fact names on purpose: an extra-var vm_disk_size cannot be overwritten
+# by set_fact, and Kubernetes quantities need a Gi/Ti suffix (300G -> 300Gi).
+- name: Resolve OpenShift disk sizes
+  ansible.builtin.set_fact:
+    ocp_root_storage_request: "{{ (ocp_root_disk_size if (vm_disk_size | string) == 'auto' else vm_disk_size) | string | regex_replace('G$', 'Gi') | regex_replace('T$', 'Ti') }}"
+    ocp_data_storage_request: "{{ ocp_data_disk_size | string | regex_replace('G$', 'Gi') | regex_replace('T$', 'Ti') }}"
+
+- name: Require an explicit OpenShift topology
+  ansible.builtin.assert:
+    that:
+      - (vm_vcpus | string) != 'auto'
+      - (vm_sockets | string) != 'auto'
+      - (vm_cores_per_socket | string) != 'auto'
+      - (vm_threads_per_core | string) != 'auto'
+      - (vm_memory_mib | string) != 'auto'
+      - (vm_numa_nodes | string) != 'auto'
+      - (vm_numa_memory_mib | string) != 'auto'
+      - (vm_vcpus | int) == ((vm_sockets | int) * (vm_cores_per_socket | int) * (vm_threads_per_core | int))
+      - (vm_memory_mib | int) == ((vm_numa_nodes | int) * (vm_numa_memory_mib | int))
+      - ((vm_memory_mib | int) % 1024) == 0
+      - (ocp_root_storage_request | string) is match('^[0-9]+(Gi|Ti)$')
+      - (ocp_data_storage_request | string) is match('^[0-9]+(Gi|Ti)$')
+    fail_msg: >-
+      OpenShift Virtualization does not size the guest from the hypervisor.
+      Leave vm_vcpus, vm_sockets, vm_cores_per_socket, vm_threads_per_core,
+      vm_memory_mib, vm_numa_nodes, and vm_numa_memory_mib unset to use the
+      ocp_* defaults (76 vCPUs = 2x19x2, 274 GiB, 2 NUMA nodes), or set each
+      of them to a number. vCPUs must equal sockets x cores x threads.
+      Memory must equal vm_numa_nodes x vm_numa_memory_mib and be a multiple
+      of 1024 MiB (1Gi hugepages). Disk sizes must look like 300Gi or 1Ti.
+
+- name: Show the OpenShift guest size
+  ansible.builtin.debug:
+    msg:
+      - "platform: openshift"
+      - "namespace: {{ ocp_namespace }}"
+      - "vCPUs: {{ vm_vcpus }} ({{ vm_sockets }} sockets x {{ vm_cores_per_socket }} cores x {{ vm_threads_per_core }} threads)"
+      - "memory: {{ vm_memory_mib }} MiB ({{ (vm_memory_mib | int) // 1024 }}Gi, {{ vm_numa_nodes }} NUMA nodes x {{ vm_numa_memory_mib }} MiB)"
+      - "disks: root {{ ocp_root_storage_request }}, data {{ ocp_data_storage_request }} on {{ ocp_storage_class }}"
+      - "image: DataSource {{ ocp_os_datasource_namespace }}/{{ ocp_os_datasource }}"
+      - "update compose: {{ compose_url }}"
+
+- name: Require the kubeconfig file
+  ansible.builtin.stat:
+    path: "{{ ocp_kubeconfig }}"
+  register: ocp_kubeconfig_stat
+
+- name: Fail when kubeconfig is missing
+  ansible.builtin.assert:
+    that:
+      - ocp_kubeconfig_stat.stat.exists
+      - ocp_kubeconfig_stat.stat.isreg
+    fail_msg: >-
+      Kubeconfig {{ ocp_kubeconfig }} is not a file. Run this play on the
+      bastion and set ocp_kubeconfig if the cluster kubeconfig is elsewhere.
+
+- name: Check oc can reach the cluster
+  ansible.builtin.command:
+    cmd: "{{ ocp_oc_bin }} whoami"
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  changed_when: false
+  register: ocp_whoami
+
+- name: Show the OpenShift identity
+  ansible.builtin.debug:
+    msg: "oc whoami: {{ ocp_whoami.stdout }}"
+
+- name: Ensure the VM namespace exists
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - apply
+      - -f
+      - "-"
+    stdin: |
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: {{ ocp_namespace }}
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_namespace_apply
+  changed_when: "'created' in ocp_namespace_apply.stdout or 'configured' in ocp_namespace_apply.stdout"
+
+- name: Delete the existing OpenShift VM
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - delete
+      - -n
+      - "{{ ocp_namespace }}"
+      - --ignore-not-found
+      - --wait=true
+      - "vm/{{ vm_name }}"
+      - "dv/{{ vm_name }}-root"
+      - "dv/{{ vm_name }}-data"
+      - "svc/{{ vm_name }}-ssh"
+      - "secret/{{ vm_name }}-cloudinit"
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  when: destroy_existing_vm | bool
+  register: ocp_delete
+  changed_when: ocp_delete.stdout is search('deleted')
+
+- name: Render cloud-init user-data
+  ansible.builtin.set_fact:
+    ocp_cloud_init_userdata: "{{ lookup('template', 'user-data.j2') }}"
+  no_log: true
+
+- name: Render the VirtualMachine manifest
+  ansible.builtin.template:
+    src: openshift-vm.yml.j2
+    dest: "/tmp/{{ vm_name }}-openshift.yml"
+    mode: "0600"
+  no_log: true
+
+- name: Apply the VirtualMachine manifest
+  block:
+    - name: Apply VirtualMachine, disks, cloud-init Secret, and SSH Service
+      ansible.builtin.command:
+        cmd: "{{ ocp_oc_bin }} apply -f /tmp/{{ vm_name }}-openshift.yml"
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      register: ocp_apply
+      changed_when: ocp_apply.stdout is search('created|configured')
+
+    - name: Show apply result
+      ansible.builtin.debug:
+        msg: "{{ ocp_apply.stdout_lines }}"
+  always:
+    - name: Remove the rendered manifest
+      ansible.builtin.file:
+        path: "/tmp/{{ vm_name }}-openshift.yml"
+        state: absent
+
+- name: Wait until the VirtualMachineInstance is Ready
+  ansible.builtin.shell: |
+    set -euo pipefail
+    deadline=$((SECONDS + {{ ocp_vm_ready_timeout | int }}))
+    while (( SECONDS < deadline )); do
+      phase=$({{ ocp_oc_bin }} get vmi "{{ vm_name }}" -n "{{ ocp_namespace }}" -o jsonpath='{.status.phase}' 2>/dev/null || true)
+      ready=$({{ ocp_oc_bin }} get vmi "{{ vm_name }}" -n "{{ ocp_namespace }}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+      if [ "$phase" = "Running" ] && [ "$ready" = "True" ]; then
+        exit 0
+      fi
+      if [ "$phase" = "Failed" ] || [ "$phase" = "Succeeded" ]; then
+        echo "VMI {{ vm_name }} phase is ${phase}" >&2
+        {{ ocp_oc_bin }} describe vmi "{{ vm_name }}" -n "{{ ocp_namespace }}" >&2 || true
+        exit 1
+      fi
+      sleep 15
+    done
+    echo "Timed out after {{ ocp_vm_ready_timeout }}s waiting for VMI {{ vm_name }} to become Ready" >&2
+    {{ ocp_oc_bin }} describe vm "{{ vm_name }}" -n "{{ ocp_namespace }}" >&2 || true
+    {{ ocp_oc_bin }} describe dv "{{ vm_name }}-root" -n "{{ ocp_namespace }}" >&2 || true
+    exit 1
+  args:
+    executable: /bin/bash
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  changed_when: false
+
+- name: Wait for the SSH Service to have an endpoint
+  ansible.builtin.command:
+    cmd: "{{ ocp_oc_bin }} get endpoints {{ vm_name }}-ssh -n {{ ocp_namespace }} -o jsonpath={.subsets[*].addresses[*].ip}"
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_ssh_endpoints
+  until: (ocp_ssh_endpoints.stdout | default('') | length) > 0
+  retries: 40
+  delay: 5
+  changed_when: false
+
+- name: Stop a previous SSH port-forward for this VM
+  ansible.builtin.shell: |
+    pidfile="/tmp/{{ vm_name }}-ssh-pf.pid"
+    if [ -f "$pidfile" ]; then
+      oldpid=$(cat "$pidfile")
+      if [ -n "$oldpid" ]; then
+        kill "$oldpid" 2>/dev/null || true
+        wait "$oldpid" 2>/dev/null || true
+      fi
+      rm -f "$pidfile"
+    fi
+  args:
+    executable: /bin/bash
+  changed_when: false
+  failed_when: false
+
+- name: Start an SSH port-forward to the guest
+  ansible.builtin.shell: |
+    set -euo pipefail
+    nohup {{ ocp_oc_bin }} port-forward -n "{{ ocp_namespace }}" "svc/{{ vm_name }}-ssh" "{{ ocp_ssh_local_port }}:22" \
+      > "/tmp/{{ vm_name }}-ssh-pf.log" 2>&1 &
+    echo $! > "/tmp/{{ vm_name }}-ssh-pf.pid"
+  args:
+    executable: /bin/bash
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  changed_when: true
+
+- name: Wait for the local SSH port
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ ocp_ssh_local_port | int }}"
+    timeout: 60
+    delay: 2
+
+- name: Point later SSH tasks at the port-forward
+  ansible.builtin.set_fact:
+    guest_ansible_host: 127.0.0.1
+    guest_ssh_port: "{{ ocp_ssh_local_port | int }}"
+    guest_ssh_wait_timeout: 900
+    vm_nvme: false
+    vm_disk_active_path: "pvc/{{ vm_name }}-root ({{ ocp_storage_class }})"
+    vm_data_disk_path: "pvc/{{ vm_name }}-data ({{ ocp_storage_class }})"
