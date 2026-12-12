@@ -122,7 +122,10 @@ spec:
             name: {{ vm_name }}-data
         - name: cloudinit
           cloudInitNoCloud:
-            userDataSecretRef:
+            # The Go field is UserDataSecretRef, but the API JSON name is
+            # secretRef. userDataSecretRef is dropped by the apiserver, which
+            # then rejects an empty cloudInitNoCloud.
+            secretRef:
               name: {{ vm_name }}-cloudinit
 ---
 apiVersion: v1
