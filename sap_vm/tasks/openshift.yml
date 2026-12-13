@@ -207,9 +207,21 @@
 - name: Start an SSH port-forward to the guest
   ansible.builtin.shell: |
     set -euo pipefail
-    nohup {{ ocp_oc_bin }} port-forward -n "{{ ocp_namespace }}" "svc/{{ vm_name }}-ssh" "{{ ocp_ssh_local_port }}:22" \
-      > "/tmp/{{ vm_name }}-ssh-pf.log" 2>&1 &
-    echo $! > "/tmp/{{ vm_name }}-ssh-pf.pid"
+    log="/tmp/{{ vm_name }}-ssh-pf.log"
+    pidfile="/tmp/{{ vm_name }}-ssh-pf.pid"
+    : > "$log"
+    # Detach from this task's process group. A background oc started with
+    # nohup is still killed when the Ansible shell task exits, and SSH to
+    # 127.0.0.1:{{ ocp_ssh_local_port }} then fails with connection refused.
+    setsid --fork {{ ocp_oc_bin }} port-forward \
+      -n "{{ ocp_namespace }}" \
+      "svc/{{ vm_name }}-ssh" \
+      "{{ ocp_ssh_local_port }}:22" \
+      </dev/null >> "$log" 2>&1
+    sleep 1
+    pgrep -f "{{ ocp_oc_bin }} port-forward -n {{ ocp_namespace }} svc/{{ vm_name }}-ssh {{ ocp_ssh_local_port }}:22" \
+      | head -n 1 > "$pidfile"
+    test -s "$pidfile"
   args:
     executable: /bin/bash
   environment:
@@ -222,6 +234,19 @@
     port: "{{ ocp_ssh_local_port | int }}"
     timeout: 60
     delay: 2
+
+- name: Fail if the SSH port-forward exited
+  ansible.builtin.shell: |
+    set -euo pipefail
+    pid=$(cat "/tmp/{{ vm_name }}-ssh-pf.pid")
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo "port-forward pid ${pid} is not running" >&2
+      cat "/tmp/{{ vm_name }}-ssh-pf.log" >&2 || true
+      exit 1
+    fi
+  args:
+    executable: /bin/bash
+  changed_when: false
 
 - name: Point later SSH tasks at the port-forward
   ansible.builtin.set_fact:
