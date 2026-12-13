@@ -301,7 +301,7 @@ def merge_iproute(addr_list, link_list):
 
 def debug_node(node):
     script = "ip -j addr; printf '\\n---LINK---\\n'; ip -d -j link; printf '\\n---ROUTE---\\n'; ip -j route"
-    sys.stderr.write("NodeNetworkState has no %s; reading addresses with oc debug\n" % node)
+    sys.stderr.write("Reading addresses on %s with oc debug\n" % node)
     proc = oc(
         ["debug", "node/%s" % node, "--quiet", "--", "chroot", "/host", "bash", "-c", script],
         check=False,
@@ -404,16 +404,85 @@ def inspect_nodes(records, net):
     return inspected
 
 
-def require_nmstate_when_needed(apply_nncp):
-    if not apply_nncp:
-        return
+def nmstate_installed():
     proc = oc(["get", "crd", "nodenetworkconfigurationpolicies.nmstate.io"], check=False, timeout=60)
-    if proc.returncode != 0:
-        raise LabError(
-            "The worker address is on an OVS bridge and no localnet mapping exists yet. "
-            "NMState is required to add that mapping, and "
-            "nodenetworkconfigurationpolicies.nmstate.io is not installed."
+    return proc.returncode == 0
+
+
+def choose_mode(attachment, nmstate_ok):
+    """Without NMState, an OVS bridge cannot grow a localnet mapping.
+
+    Publish the address on the bridge and forward SSH with a Service
+    externalIP. The worker's own address stays where it is.
+    """
+    if attachment["mode"] == "localnet" and attachment["apply_nncp"] and not nmstate_ok:
+        sys.stderr.write(
+            "NMState is not installed. Publishing the lab address on %s.\n" % attachment["bridge"]
         )
+        return {
+            "mode": "externalip",
+            "physical_network": "",
+            "apply_nncp": False,
+            "bridge": attachment["bridge"],
+        }
+    return attachment
+
+
+def running_image(node):
+    proc = oc(
+        ["get", "pods", "-A", "--field-selector", "spec.nodeName=%s" % node, "-o", "json"],
+        timeout=90,
+    )
+    payload = json.loads(proc.stdout)
+    ranked = []
+    for pod in payload.get("items") or []:
+        phase = ((pod.get("status") or {}).get("phase") or "")
+        if phase not in ("Running", "Succeeded"):
+            continue
+        for container in (pod.get("spec") or {}).get("containers") or []:
+            image = container.get("image") or ""
+            low = image.lower()
+            if not image or "pause" in low:
+                continue
+            score = 0
+            if "ovn-kubernetes" in low or "/multus" in low or "multus-whereabouts" in low:
+                score = 3
+            elif "ubi" in low or "ose-cli" in low:
+                score = 2
+            elif "registry.redhat.io" in low:
+                score = 1
+            ranked.append((score, image))
+    if not ranked:
+        raise LabError("no container image on %s can hold the lab address" % node)
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    return ranked[0][1]
+
+
+def allow_external_cidr(cidr):
+    net = ipaddress.ip_network(cidr, strict=False)
+    proc = oc(["get", "networks.operator.openshift.io", "cluster", "-o", "json"], timeout=60)
+    policy = (((json.loads(proc.stdout).get("spec") or {}).get("externalIP") or {}).get("policy") or {})
+    allowed = list(policy.get("allowedCIDRs") or [])
+    for item in allowed:
+        try:
+            if net.subnet_of(ipaddress.ip_network(item, strict=False)):
+                return False
+        except ValueError:
+            continue
+    for item in policy.get("rejectedCIDRs") or []:
+        try:
+            rejected = ipaddress.ip_network(item, strict=False)
+        except ValueError:
+            continue
+        if net.subnet_of(rejected) or rejected.subnet_of(net) or net.overlaps(rejected):
+            raise LabError("externalIP policy rejects %s" % cidr)
+    allowed.append(str(net))
+    patch = {"spec": {"externalIP": {"policy": {"allowedCIDRs": allowed}}}}
+    oc(
+        ["patch", "networks.operator.openshift.io", "cluster", "--type=merge", "-p", json.dumps(patch)],
+        timeout=60,
+    )
+    return True
 
 
 def read_configmap(namespace, name):
@@ -470,8 +539,7 @@ def main():
         raise LabError("workers do not agree on the lab prefix: %s" % ", ".join(map(str, sorted(prefixes))))
     prefix = prefixes.pop()
     gateway = same([node["gateway"] for node in nodes], "the lab gateway")
-    attachment = resolve_attachment(nodes)
-    require_nmstate_when_needed(attachment["apply_nncp"])
+    attachment = choose_mode(resolve_attachment(nodes), nmstate_installed())
 
     used = set()
     for node in nodes:
@@ -503,6 +571,10 @@ def main():
         "gateway": gateway,
         "mode": attachment["mode"],
     }
+    holder_image = ""
+    if attachment["mode"] == "externalip":
+        allow_external_cidr(str(net))
+        holder_image = running_image(nodes[0]["name"])
     changed = any(saved.get(key) != str(value) for key, value in data.items())
     write_configmap(namespace, config_name, data)
 
@@ -531,6 +603,7 @@ def main():
             "bastion_route": route_text,
             "configmap": config_name,
             "changed": changed,
+            "holder_image": holder_image,
             "nodes": public_nodes,
         },
         sys.stdout,
@@ -603,6 +676,10 @@ def self_check():
     nodes[0]["mappings"] = []
     attachment = resolve_attachment(nodes)
     assert attachment["apply_nncp"] is True and attachment["physical_network"] == "sap-kvm-lab"
+    external = choose_mode(attachment, False)
+    assert external["mode"] == "externalip" and external["apply_nncp"] is False
+    kept = choose_mode(attachment, True)
+    assert kept["mode"] == "localnet" and kept["apply_nncp"] is True
 
     assert parse_route_src("198.19.28.10 dev br0 src 198.19.28.8 uid 0") == "198.19.28.8"
     assert bastion_route("198.19.28.8", net, "198.19.28.1") == ""

@@ -170,7 +170,9 @@
   register: ocp_vmi_ifaces
   changed_when: false
   failed_when: false
-  when: ocp_lab_address | default('') | length > 0
+  when:
+    - ocp_lab_address | default('') | length > 0
+    - (ocp_lab_mode | default('')) != 'externalip'
 
 - name: Restart the guest so the lab NIC is attached
   ansible.builtin.command:
@@ -189,6 +191,7 @@
   changed_when: ocp_vmi_restart.stdout is search('deleted')
   when:
     - ocp_lab_address | default('') | length > 0
+    - (ocp_lab_mode | default('')) != 'externalip'
     - (ocp_vmi_ifaces.rc | default(1)) == 0
     - "'lab' not in (ocp_vmi_ifaces.stdout | default('')).split()"
 

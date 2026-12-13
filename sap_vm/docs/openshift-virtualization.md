@@ -76,20 +76,22 @@ the second NIC. Later playbooks use the lab address.
 
 The bastion looks up workers that already have an address in `ocp_lab_cidr`.
 A node labeled `node-role.kubernetes.io/sap-vm-worker` is preferred. The
-guest is attached to the bridge that holds that address (`br-ex` on OVN).
-When that bridge has no localnet mapping yet, NMState adds one. The worker's
-own address stays on the bridge.
+worker address on `br-ex` stays where it is.
+
+When NMState is installed, the guest gets a second NIC on that bridge. The
+first run that adds the NIC restarts the guest once. Disks are kept. Pass the
+same CPU extra-vars you used to schedule the guest.
+
+When NMState is not installed, the play adds the chosen address on `br-ex`
+and publishes it as the SSH Service `externalIP`. OpenShift forwards that
+address to the guest. The guest is not restarted and keeps a single NIC.
+`198.19.28.0/24` is added to the cluster externalIP allow list if it is not
+already there.
 
 A free address in `.200`–`.250` is stored in ConfigMap `<vm name>-lab-ip`
-and reused on the next run. `-e ocp_lab_ip=198.19.28.50` pins one. The lab NIC is address-only, so the masquerade NIC keeps the default route.
-When this host is outside the lab subnet, the guest gets a `/32` route back
-to this host via the worker gateway.
-
-The first run that adds the NIC restarts the guest once. Disks are kept.
-Pass the same CPU extra-vars you used to schedule the guest (`vm_vcpus=68`,
-`ocp_isolate_emulator_thread=false`, and the matching socket counts on this
-cluster). After TCP/22 answers on the lab address, the play writes
-`inventory_guest.ini` (gitignored, no password):
+and reused on the next run. `-e ocp_lab_ip=198.19.28.50` pins one. After
+TCP/22 answers on the lab address, the play writes `inventory_guest.ini`
+(gitignored, no password):
 
 ```bash
 ansible-playbook -i inventory_guest.ini follow-on.yml \

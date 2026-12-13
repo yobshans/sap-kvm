@@ -94,7 +94,7 @@ spec:
                 - name: ssh
                   port: 22
                   protocol: TCP
-{% if ocp_lab_address | default('') | length > 0 %}
+{% if ocp_lab_mode | default('') in ['localnet', 'bridge'] %}
             - name: lab
               model: virtio
               macAddress: "{{ ocp_lab_mac }}"
@@ -119,7 +119,7 @@ spec:
       networks:
         - name: default
           pod: {}
-{% if ocp_lab_address | default('') | length > 0 %}
+{% if ocp_lab_mode | default('') in ['localnet', 'bridge'] %}
         - name: lab
           multus:
             networkName: {{ ocp_lab_nad_name }}
@@ -147,6 +147,10 @@ metadata:
   labels:
     app: sap-hana
 spec:
+{% if ocp_lab_mode | default('') == 'externalip' %}
+  externalIPs:
+    - {{ ocp_lab_address }}
+{% endif %}
   selector:
     kubevirt.io/domain: {{ vm_name }}
   ports:

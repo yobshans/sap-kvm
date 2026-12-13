@@ -11,9 +11,10 @@
   guest). Use `/usr/libexec/platform-python` on RHEL 9.6 and 10.2.
 - OpenShift Virtualization (`vm_platform=openshift`) runs on the bastion:
   `oc` on `PATH`, `python3`, and a kubeconfig (default
-  `/root/cloud28-mno/kubeconfig`). The lab address also needs the worker to
-  already be on that subnet. An OVS bridge without a localnet mapping needs
-  the NMState operator. See [OpenShift Virtualization](openshift-virtualization.md).
+  `/root/cloud28-mno/kubeconfig`). The lab address needs a worker already on
+  that subnet. With NMState, the guest gets a bridged NIC. Without it, the
+  address is added on the worker bridge and published as a Service externalIP.
+  See [OpenShift Virtualization](openshift-virtualization.md).
 
 KVM tasks use Ansible modules (`community.libvirt.virt` / `virt_pool` /
 `virt_volume`, `dnf`, `slurp`, `copy`, `setup`). The OpenShift path applies

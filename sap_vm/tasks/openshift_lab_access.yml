@@ -93,13 +93,41 @@
     ansible_python_interpreter: /usr/libexec/platform-python
     ansible_ssh_common_args: "{{ hostvars[inventory_hostname].guest_ssh_common_args }}"
     ansible_host_key_checking: false
+  when: (ocp_lab_mode | default('')) != 'externalip'
 
 - name: Wait until the lab address accepts SSH
   ansible.builtin.wait_for:
     host: "{{ ocp_lab_address }}"
     port: 22
-    timeout: 120
+    timeout: 300
     delay: 2
+
+- name: Confirm the lab address reaches this guest
+  ansible.builtin.shell: |
+    set -euo pipefail
+    if ! command -v sshpass >/dev/null; then
+      echo "sshpass is required to verify the lab address" >&2
+      exit 1
+    fi
+    got=$(sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PreferredAuthentications=password -o PubkeyAuthentication=no -o ConnectTimeout=10 "root@${LAB_IP}" hostname)
+    printf '%s\n' "$got"
+    if [ "$got" != "$LAB_NAME" ]; then
+      echo "SSH to ${LAB_IP} returned hostname ${got}, expected ${LAB_NAME}" >&2
+      exit 1
+    fi
+  args:
+    executable: /bin/bash
+  environment:
+    SSHPASS: "{{ vm_root_password }}"
+    LAB_IP: "{{ ocp_lab_address }}"
+    LAB_NAME: "{{ vm_hostname }}"
+  register: ocp_lab_ssh_check
+  retries: 18
+  delay: 10
+  until: ocp_lab_ssh_check.rc == 0
+  no_log: true
+  changed_when: false
+  when: (ocp_lab_mode | default('')) == 'externalip'
 
 - name: Record the lab address as the guest address
   ansible.builtin.set_fact:

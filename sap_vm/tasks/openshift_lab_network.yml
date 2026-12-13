@@ -37,6 +37,7 @@
     ocp_lab_bastion_route: "{{ ocp_lab_discover.bastion_route }}"
     ocp_lab_bridge: "{{ ocp_lab_discover.bridge }}"
     ocp_lab_nodes: "{{ ocp_lab_discover.nodes }}"
+    ocp_lab_holder_image: "{{ ocp_lab_discover.holder_image | default('') }}"
 
 - name: Show the lab address
   ansible.builtin.debug:
@@ -128,6 +129,7 @@
         label: "{{ item.name }}"
 
 - name: Apply the lab network attachment
+  when: (ocp_lab_mode | default('')) != 'externalip'
   block:
     - name: Render the lab network attachment
       ansible.builtin.template:
@@ -150,4 +152,73 @@
     - name: Remove the rendered lab network attachment
       ansible.builtin.file:
         path: "/tmp/{{ ocp_lab_nad_name }}-nad.yml"
+        state: absent
+
+- name: Publish the lab address on the worker bridge
+  when: (ocp_lab_mode | default('')) == 'externalip'
+  block:
+    - name: Allow a privileged holder in the VM namespace
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - label
+          - namespace
+          - "{{ ocp_namespace }}"
+          - pod-security.kubernetes.io/enforce=privileged
+          - pod-security.kubernetes.io/audit=privileged
+          - pod-security.kubernetes.io/warn=privileged
+          - --overwrite
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      changed_when: true
+
+    - name: Render the lab address holder
+      ansible.builtin.template:
+        src: openshift-lab-ip.yml.j2
+        dest: "/tmp/{{ vm_name }}-lab-ip.yml"
+        mode: "0600"
+
+    - name: Remove the previous lab address holder pod
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - delete
+          - "pod/{{ vm_name }}-lab-ip"
+          - -n
+          - "{{ ocp_namespace }}"
+          - --ignore-not-found
+          - --wait=true
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      changed_when: false
+
+    - name: Apply the lab address holder
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - apply
+          - -f
+          - "/tmp/{{ vm_name }}-lab-ip.yml"
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      register: ocp_lab_holder_apply
+      changed_when: ocp_lab_holder_apply.stdout is search('created|configured')
+
+    - name: Wait until the lab address holder is running
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - wait
+          - "pod/{{ vm_name }}-lab-ip"
+          - -n
+          - "{{ ocp_namespace }}"
+          - --for=condition=Ready=True
+          - --timeout=180s
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      changed_when: false
+  always:
+    - name: Remove the rendered lab address holder
+      ansible.builtin.file:
+        path: "/tmp/{{ vm_name }}-lab-ip.yml"
         state: absent
