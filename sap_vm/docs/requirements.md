@@ -10,11 +10,12 @@
 - `sshpass` on the Ansible controller (and on `hypervisor` when jumping to the
   guest). Use `/usr/libexec/platform-python` on RHEL 9.6 and 10.2.
 - OpenShift Virtualization (`vm_platform=openshift`) runs on the bastion:
-  `oc` on `PATH`, `python3`, and a kubeconfig (default
-  `/root/cloud28-mno/kubeconfig`). The lab address needs a worker already on
-  that subnet. With NMState, the guest gets a bridged NIC. Without it, the
-  address is added on the worker bridge and published as a Service externalIP.
-  See [OpenShift Virtualization](openshift-virtualization.md).
+  `oc` on `PATH` and a kubeconfig (default `/root/cloud28-mno/kubeconfig`).
+  OpenShift Virtualization must already be installed. When the lab network
+  is left at its default, the play installs the Kubernetes NMState operator
+  from the cluster catalog if the operand is not already Available, then
+  attaches the guest to a worker bridge that already has an address in
+  `ocp_lab_cidr`. See [OpenShift Virtualization](openshift-virtualization.md).
 
 KVM tasks use Ansible modules (`community.libvirt.virt` / `virt_pool` /
 `virt_volume`, `dnf`, `slurp`, `copy`, `setup`). The OpenShift path applies

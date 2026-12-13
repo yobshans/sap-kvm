@@ -1,0 +1,308 @@
+---
+# NodeNetworkConfigurationPolicy comes from the Kubernetes NMState operator.
+# OpenShift Virtualization and Multus are already part of this cluster; this
+# file only installs NMState when the operand is not already Available.
+
+- name: Check whether NMState is already available
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - get
+      - nmstate
+      - nmstate
+      - -o
+      - jsonpath={.status.conditions[?(@.type=="Available")].status}
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_nmstate_available
+  failed_when: false
+  changed_when: false
+
+- name: NMState is already available
+  ansible.builtin.debug:
+    msg: NMState is already available.
+  when: (ocp_nmstate_available.stdout | default('') | trim) == 'True'
+
+- name: Install the NMState operator
+  when: (ocp_nmstate_available.stdout | default('') | trim) != 'True'
+  block:
+    - name: Check the NMState subscription
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - get
+          - subscription
+          - kubernetes-nmstate-operator
+          - -n
+          - "{{ ocp_nmstate_namespace }}"
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      register: ocp_nmstate_sub
+      failed_when: false
+      changed_when: false
+
+    - name: Fail when the NMState subscription cannot be read
+      ansible.builtin.fail:
+        msg: "{{ ocp_nmstate_sub.stderr | default('cannot read the NMState subscription') }}"
+      when:
+        - ocp_nmstate_sub.rc != 0
+        - "'NotFound' not in (ocp_nmstate_sub.stderr | default(''))"
+
+    - name: Check OperatorGroups in the NMState namespace
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - get
+          - operatorgroup
+          - -n
+          - "{{ ocp_nmstate_namespace }}"
+          - -o
+          - jsonpath={.items[*].metadata.name}
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      register: ocp_nmstate_groups
+      failed_when: false
+      changed_when: false
+
+    - name: Fail when OperatorGroups cannot be read
+      ansible.builtin.fail:
+        msg: "{{ ocp_nmstate_groups.stderr | default('cannot read OperatorGroups') }}"
+      when:
+        - ocp_nmstate_groups.rc != 0
+        - "'NotFound' not in (ocp_nmstate_groups.stderr | default(''))"
+
+    - name: Decide which NMState objects to create
+      ansible.builtin.set_fact:
+        ocp_nmstate_create_subscription: "{{ ocp_nmstate_sub.rc != 0 }}"
+        ocp_nmstate_create_operatorgroup: "{{ (ocp_nmstate_groups.rc != 0) or ((ocp_nmstate_groups.stdout | default('') | trim | length) == 0) }}"
+
+    - name: List catalog copies of kubernetes-nmstate-operator
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - get
+          - packagemanifests
+          - -o
+          - jsonpath={range .items[*]}{.status.packageName}{";"}{.metadata.name}{";"}{.status.catalogSource}{";"}{.status.catalogSourceNamespace}{";"}{.status.defaultChannel}{"\n"}{end}
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      register: ocp_nmstate_pkgs
+      changed_when: false
+      when:
+        - ocp_nmstate_create_subscription | bool
+        - ocp_nmstate_catalog | default('') | length == 0
+
+    - name: Record catalog copies of kubernetes-nmstate-operator
+      ansible.builtin.set_fact:
+        ocp_nmstate_pkg_lines: "{{ ocp_nmstate_pkgs.stdout_lines | default([]) | select('search', 'kubernetes-nmstate-operator') | list }}"
+      when:
+        - ocp_nmstate_create_subscription | bool
+        - ocp_nmstate_catalog | default('') | length == 0
+
+    - name: List CatalogSources
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - get
+          - catalogsource
+          - -n
+          - openshift-marketplace
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      register: ocp_nmstate_catalogs
+      failed_when: false
+      changed_when: false
+      when:
+        - ocp_nmstate_create_subscription | bool
+        - ocp_nmstate_catalog | default('') | length == 0
+        - (ocp_nmstate_pkg_lines | default([])) | length == 0
+
+    - name: Fail when the catalog has no NMState operator
+      ansible.builtin.fail:
+        msg: >-
+          kubernetes-nmstate-operator is not in any PackageManifest on this cluster.
+          CatalogSources in openshift-marketplace:
+          {{ ocp_nmstate_catalogs.stdout | default('none') }}
+      when:
+        - ocp_nmstate_create_subscription | bool
+        - ocp_nmstate_catalog | default('') | length == 0
+        - (ocp_nmstate_pkg_lines | default([])) | length == 0
+
+    - name: Prefer the redhat-operators copy of NMState
+      ansible.builtin.set_fact:
+        ocp_nmstate_pkg_choice: "{{ (ocp_nmstate_pkg_lines | select('search', ';redhat-operators;') | list | first) if ((ocp_nmstate_pkg_lines | select('search', ';redhat-operators;') | list | length) > 0) else (ocp_nmstate_pkg_lines | first) }}"
+      when:
+        - ocp_nmstate_create_subscription | bool
+        - ocp_nmstate_catalog | default('') | length == 0
+
+    - name: Use the requested NMState catalog
+      ansible.builtin.set_fact:
+        ocp_nmstate_catalog_resolved: "{{ ocp_nmstate_catalog }}"
+        ocp_nmstate_catalog_namespace_resolved: "{{ ocp_nmstate_catalog_namespace if (ocp_nmstate_catalog_namespace | default('') | length) > 0 else 'openshift-marketplace' }}"
+        ocp_nmstate_channel_resolved: "{{ ocp_nmstate_channel if (ocp_nmstate_channel | default('') | length) > 0 else 'stable' }}"
+      when:
+        - ocp_nmstate_create_subscription | bool
+        - ocp_nmstate_catalog | default('') | length > 0
+
+    - name: Use the catalog that publishes NMState
+      ansible.builtin.set_fact:
+        ocp_nmstate_catalog_resolved: "{{ ocp_nmstate_pkg_choice.split(';')[2] }}"
+        ocp_nmstate_catalog_namespace_resolved: "{{ ocp_nmstate_pkg_choice.split(';')[3] }}"
+        ocp_nmstate_channel_resolved: "{{ ocp_nmstate_channel if (ocp_nmstate_channel | default('') | length) > 0 else ocp_nmstate_pkg_choice.split(';')[4] }}"
+      when:
+        - ocp_nmstate_create_subscription | bool
+        - ocp_nmstate_catalog | default('') | length == 0
+
+    - name: Require a catalog and channel for NMState
+      ansible.builtin.assert:
+        that:
+          - ocp_nmstate_catalog_resolved | default('') | length > 0
+          - ocp_nmstate_catalog_namespace_resolved | default('') | length > 0
+          - ocp_nmstate_channel_resolved | default('') | length > 0
+        fail_msg: >-
+          The NMState PackageManifest did not include a catalog and channel
+          ({{ ocp_nmstate_pkg_choice | default(ocp_nmstate_catalog) }}).
+      when: ocp_nmstate_create_subscription | bool
+
+    - name: Show the NMState catalog
+      ansible.builtin.debug:
+        msg: >-
+          Installing kubernetes-nmstate-operator from
+          {{ ocp_nmstate_catalog_resolved }}/{{ ocp_nmstate_channel_resolved }}.
+      when: ocp_nmstate_create_subscription | bool
+
+    - name: Render the NMState operator
+      ansible.builtin.template:
+        src: openshift-nmstate-operator.yml.j2
+        dest: "/tmp/{{ vm_name }}-nmstate-operator.yml"
+        mode: "0600"
+
+    - name: Apply the NMState operator
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - apply
+          - -f
+          - "/tmp/{{ vm_name }}-nmstate-operator.yml"
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      register: ocp_nmstate_apply
+      changed_when: "'created' in ocp_nmstate_apply.stdout or 'configured' in ocp_nmstate_apply.stdout"
+
+    - name: Wait for the NMState operator
+      ansible.builtin.shell: |
+        set -euo pipefail
+        deadline=$((SECONDS + {{ ocp_nmstate_timeout | int }}))
+        csv=""
+        phase=""
+        while (( SECONDS < deadline )); do
+          csv=$({{ ocp_oc_bin }} get subscription kubernetes-nmstate-operator -n {{ ocp_nmstate_namespace }} -o jsonpath='{.status.currentCSV}' 2>/dev/null || true)
+          phase=""
+          if [[ -n "$csv" ]]; then
+            phase=$({{ ocp_oc_bin }} get csv "$csv" -n {{ ocp_nmstate_namespace }} -o jsonpath='{.status.phase}' 2>/dev/null || true)
+          fi
+          printf 'kubernetes-nmstate-operator csv=%s phase=%s\n' "${csv:-pending}" "${phase:-pending}"
+          if [[ "$phase" == "Succeeded" ]]; then
+            break
+          fi
+          if [[ "$phase" == "Failed" ]]; then
+            {{ ocp_oc_bin }} describe subscription kubernetes-nmstate-operator -n {{ ocp_nmstate_namespace }} >&2 || true
+            {{ ocp_oc_bin }} describe csv "$csv" -n {{ ocp_nmstate_namespace }} >&2 || true
+            exit 1
+          fi
+          sleep 15
+        done
+        if [[ "$phase" != "Succeeded" ]]; then
+          {{ ocp_oc_bin }} describe subscription kubernetes-nmstate-operator -n {{ ocp_nmstate_namespace }} >&2 || true
+          printf 'Timed out waiting for the NMState operator\n' >&2
+          exit 1
+        fi
+        for crd in nmstates.nmstate.io nodenetworkstates.nmstate.io nodenetworkconfigurationpolicies.nmstate.io; do
+          ready=""
+          while (( SECONDS < deadline )); do
+            if {{ ocp_oc_bin }} get crd "$crd" >/dev/null 2>&1; then
+              ready=yes
+              break
+            fi
+            printf 'waiting for crd %s\n' "$crd"
+            sleep 5
+          done
+          if [[ -z "$ready" ]]; then
+            printf 'Timed out waiting for CRD %s\n' "$crd" >&2
+            exit 1
+          fi
+        done
+      args:
+        executable: /bin/bash
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      changed_when: false
+
+    - name: Render the NMState operand
+      ansible.builtin.template:
+        src: openshift-nmstate-cr.yml.j2
+        dest: "/tmp/{{ vm_name }}-nmstate-cr.yml"
+        mode: "0600"
+
+    - name: Apply the NMState operand
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - apply
+          - -f
+          - "/tmp/{{ vm_name }}-nmstate-cr.yml"
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      register: ocp_nmstate_cr_apply
+      changed_when: "'created' in ocp_nmstate_cr_apply.stdout or 'configured' in ocp_nmstate_cr_apply.stdout"
+
+    - name: Wait until NMState is available
+      ansible.builtin.shell: |
+        set -euo pipefail
+        deadline=$((SECONDS + {{ ocp_nmstate_timeout | int }}))
+        st=""
+        while (( SECONDS < deadline )); do
+          st=$({{ ocp_oc_bin }} get nmstate nmstate -o jsonpath='{.status.conditions[?(@.type=="Available")].status}' 2>/dev/null || true)
+          printf 'nmstate Available=%s\n' "${st:-missing}"
+          if [[ "$st" == "True" ]]; then
+            exit 0
+          fi
+          sleep 15
+        done
+        {{ ocp_oc_bin }} describe nmstate nmstate >&2 || true
+        printf 'Timed out waiting for the NMState operand\n' >&2
+        exit 1
+      args:
+        executable: /bin/bash
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      changed_when: false
+  always:
+    - name: Remove the rendered NMState manifests
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "/tmp/{{ vm_name }}-nmstate-operator.yml"
+        - "/tmp/{{ vm_name }}-nmstate-cr.yml"
+
+- name: Wait until node network state is reported
+  ansible.builtin.shell: |
+    set -euo pipefail
+    deadline=$((SECONDS + {{ ocp_nmstate_timeout | int }}))
+    count=0
+    while (( SECONDS < deadline )); do
+      count=$({{ ocp_oc_bin }} get nodenetworkstates.nmstate.io --no-headers 2>/dev/null | wc -l | tr -d ' ')
+      printf 'NodeNetworkState count=%s\n' "${count:-0}"
+      if [[ "${count:-0}" -gt 0 ]]; then
+        exit 0
+      fi
+      sleep 10
+    done
+    printf 'NMState is installed but no NodeNetworkState exists yet\n' >&2
+    exit 1
+  args:
+    executable: /bin/bash
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  changed_when: false

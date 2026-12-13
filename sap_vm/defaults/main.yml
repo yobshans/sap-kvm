@@ -384,3 +384,11 @@ ocp_lab_ip_start: 200
 ocp_lab_ip_end: 250
 ocp_lab_nad_name: "{{ vm_name }}-lab"
 ocp_guest_inventory_path: "{{ playbook_dir }}/inventory_guest.ini"
+# kubernetes-nmstate-operator. Empty catalog and channel are taken from
+# the cluster PackageManifest. redhat-operators is preferred when several
+# catalogs publish the operator.
+ocp_nmstate_namespace: openshift-nmstate
+ocp_nmstate_catalog: ""
+ocp_nmstate_catalog_namespace: ""
+ocp_nmstate_channel: ""
+ocp_nmstate_timeout: 1200

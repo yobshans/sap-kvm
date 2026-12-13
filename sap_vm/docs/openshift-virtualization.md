@@ -43,6 +43,7 @@ the lab KVM guest (2 sockets, 19 cores, 2 threads, 274 GiB, 2 NUMA nodes).
 | `ocp_lab_ip` | empty | Use this address, or pick a free one and reuse it |
 | `ocp_lab_ip_start` / `ocp_lab_ip_end` | `200` / `250` | Last-octet range scanned for a free address |
 | `ocp_guest_inventory_path` | `inventory_guest.ini` | Inventory written for later plays |
+| `ocp_nmstate_timeout` | `1200` | Seconds to wait for the NMState operator, then for the operand |
 | `compose_url` | `RHEL-10.2-updates-20261001.1` | After boot, `repo_update.yml` runs `dnf update` against this compose |
 
 A concrete `vm_vcpus`, `vm_sockets`, `vm_cores_per_socket`,
@@ -71,22 +72,29 @@ if the numbers do not multiply out, or if memory is not a whole number of
 
 ## Lab address
 
+The play installs the Kubernetes NMState operator from the cluster catalog
+when the `NMState` operand is not already Available, then gives the guest a
+second NIC on `ocp_lab_cidr`. The operand's handler runs on worker nodes.
+OpenShift Virtualization and Multus must already be installed. Set
+`ocp_nmstate_catalog` and `ocp_nmstate_channel` when the operator is not in
+the default catalog.
+
 The play SSHes to the guest through a port-forward while it is configuring
 the second NIC. Later playbooks use the lab address.
 
 The bastion looks up workers that already have an address in `ocp_lab_cidr`.
 A node labeled `node-role.kubernetes.io/sap-vm-worker` is preferred. The
-worker address on `br-ex` stays where it is.
+worker's address stays on its bridge. The play does not move it.
 
-When NMState is installed, the guest gets a second NIC on that bridge. The
-first run that adds the NIC restarts the guest once. Disks are kept. Pass the
-same CPU extra-vars you used to schedule the guest.
+On an Open vSwitch bridge such as `br-ex`, the play adds an OVN localnet
+bridge mapping when that bridge does not already have one, then a
+NetworkAttachmentDefinition in the VM namespace. On a Linux bridge it uses
+the bridge CNI instead. The guest configures the address with NetworkManager
+and does not take the default route, so package updates stay on the pod
+network.
 
-When NMState is not installed, the play adds the chosen address on `br-ex`
-and publishes it as the SSH Service `externalIP`. OpenShift forwards that
-address to the guest. The guest is not restarted and keeps a single NIC.
-`198.19.28.0/24` is added to the cluster externalIP allow list if it is not
-already there.
+The first run that adds the NIC restarts the guest once. Disks are kept.
+Pass the same CPU extra-vars you used to schedule the guest.
 
 A free address in `.200`–`.250` is stored in ConfigMap `<vm name>-lab-ip`
 and reused on the next run. `-e ocp_lab_ip=198.19.28.50` pins one. After
@@ -104,7 +112,8 @@ network only.
 
 ## What the worker must already have
 
-The play does not tune the OpenShift node.
+The play installs NMState when it is missing. It does not change CPU
+manager policy, hugepages, or the worker's own address.
 
 - CPU manager policy `static`, with enough dedicated CPUs for the guest
   plus one emulator CPU when `ocp_isolate_emulator_thread` is true.
@@ -125,7 +134,8 @@ ansible-playbook -vv create_sap_vm.yml -i localhost, \
 ```
 
 That deletes the VirtualMachine, both DataVolumes, the cloud-init Secret,
-and the SSH Service, then creates them again.
+and the SSH Service, then creates them again. The NMState operator, the
+lab NetworkAttachmentDefinition, and the address ConfigMap stay in place.
 
 The port-forward stays up after a successful run. The address for later
 plays is the lab address in `inventory_guest.ini`. The next run stops the

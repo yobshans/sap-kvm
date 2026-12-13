@@ -99,6 +99,28 @@
   register: ocp_namespace_apply
   changed_when: "'created' in ocp_namespace_apply.stdout or 'configured' in ocp_namespace_apply.stdout"
 
+- name: Require OpenShift Virtualization
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - get
+      - crd
+      - virtualmachines.kubevirt.io
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_kubevirt_crd
+  failed_when: false
+  changed_when: false
+
+- name: Fail when OpenShift Virtualization is not installed
+  ansible.builtin.fail:
+    msg: >-
+      OpenShift Virtualization is not installed
+      (virtualmachines.kubevirt.io is missing). Install that operator
+      before creating the guest. This play installs NMState itself when
+      the lab network is enabled.
+  when: ocp_kubevirt_crd.rc != 0
+
 - name: Attach the guest to the lab network
   ansible.builtin.include_tasks: openshift_lab_network.yml
   when: ocp_lab_cidr | default('') | length > 0
@@ -172,7 +194,6 @@
   failed_when: false
   when:
     - ocp_lab_address | default('') | length > 0
-    - (ocp_lab_mode | default('')) != 'externalip'
 
 - name: Restart the guest so the lab NIC is attached
   ansible.builtin.command:
@@ -191,7 +212,6 @@
   changed_when: ocp_vmi_restart.stdout is search('deleted')
   when:
     - ocp_lab_address | default('') | length > 0
-    - (ocp_lab_mode | default('')) != 'externalip'
     - (ocp_vmi_ifaces.rc | default(1)) == 0
     - "'lab' not in (ocp_vmi_ifaces.stdout | default('')).split()"
 
