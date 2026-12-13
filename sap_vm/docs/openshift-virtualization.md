@@ -39,6 +39,10 @@ the lab KVM guest (2 sockets, 19 cores, 2 threads, 274 GiB, 2 NUMA nodes).
 | `ocp_ssh_local_port` | `2222` | Local port of `oc port-forward` |
 | `ocp_node_selector` | `{}` | Optional dict pinning the virt-launcher pod |
 | `ocp_isolate_emulator_thread` | `true` | Extra dedicated CPU for the QEMU emulator |
+| `ocp_lab_cidr` | `198.19.28.0/24` | Second NIC on this network. Empty disables it |
+| `ocp_lab_ip` | empty | Use this address, or pick a free one and reuse it |
+| `ocp_lab_ip_start` / `ocp_lab_ip_end` | `200` / `250` | Last-octet range scanned for a free address |
+| `ocp_guest_inventory_path` | `inventory_guest.ini` | Inventory written for later plays |
 | `compose_url` | `RHEL-10.2-updates-20261001.1` | After boot, `repo_update.yml` runs `dnf update` against this compose |
 
 A concrete `vm_vcpus`, `vm_sockets`, `vm_cores_per_socket`,
@@ -60,10 +64,41 @@ if the numbers do not multiply out, or if memory is not a whole number of
 - Cloud-init is the same user-data as the KVM guest (root password, guest
   repos from `guest_image_compose_url`, latency cmdline). The password is
   stored in a Secret in `ocp_namespace`.
-- The pod network uses masquerade, with a Service forwarding TCP/22. The
-  bastion reaches SSH through `oc port-forward` to `127.0.0.1`.
+- The pod network uses masquerade. Outbound traffic, including `dnf update`,
+  stays on that NIC. A second NIC takes an address on `ocp_lab_cidr`.
 - After SSH works, the existing post-boot and `dnf update` tasks run, so
   the guest moves from the DataSource image to `compose_url`.
+
+## Lab address
+
+The play SSHes to the guest through a port-forward while it is configuring
+the second NIC. Later playbooks use the lab address.
+
+The bastion looks up workers that already have an address in `ocp_lab_cidr`.
+A node labeled `node-role.kubernetes.io/sap-vm-worker` is preferred. The
+guest is attached to the bridge that holds that address (`br-ex` on OVN).
+When that bridge has no localnet mapping yet, NMState adds one. The worker's
+own address stays on the bridge.
+
+A free address in `.200`–`.250` is stored in ConfigMap `<vm name>-lab-ip`
+and reused on the next run. `-e ocp_lab_ip=198.19.28.50` pins one. The lab NIC is address-only, so the masquerade NIC keeps the default route.
+When this host is outside the lab subnet, the guest gets a `/32` route back
+to this host via the worker gateway.
+
+The first run that adds the NIC restarts the guest once. Disks are kept.
+Pass the same CPU extra-vars you used to schedule the guest (`vm_vcpus=68`,
+`ocp_isolate_emulator_thread=false`, and the matching socket counts on this
+cluster). After TCP/22 answers on the lab address, the play writes
+`inventory_guest.ini` (gitignored, no password):
+
+```bash
+ansible-playbook -i inventory_guest.ini follow-on.yml \
+  -e ansible_password='...' \
+  -e ansible_ssh_pass='...'
+```
+
+`hosts:` is `sap_guests`. `-e ocp_lab_cidr=` leaves the guest on the pod
+network only.
 
 ## What the worker must already have
 
@@ -90,6 +125,6 @@ ansible-playbook -vv create_sap_vm.yml -i localhost, \
 That deletes the VirtualMachine, both DataVolumes, the cloud-init Secret,
 and the SSH Service, then creates them again.
 
-The port-forward stays up after a successful run so you can SSH from the
-bastion. The next run stops the previous one for this VM. The pid is
-`/tmp/<vm_name>-ssh-pf.pid`.
+The port-forward stays up after a successful run. The address for later
+plays is the lab address in `inventory_guest.ini`. The next run stops the
+previous port-forward for this VM. The pid is `/tmp/<vm_name>-ssh-pf.pid`.

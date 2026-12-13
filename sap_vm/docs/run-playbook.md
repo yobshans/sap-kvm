@@ -17,6 +17,12 @@ ansible-playbook -vv create_sap_vm.yml -i localhost, \
   -e vm_platform=openshift \
   -e vm_root_password='...'
 
+# That run writes inventory_guest.ini with the guest's 198.19.28.0/24 address.
+# The root password is not in the file.
+ansible-playbook -i inventory_guest.ini follow-on.yml \
+  -e ansible_password='...' \
+  -e ansible_ssh_pass='...'
+
 # Recreate from scratch (undefine VM, delete disk, ISO, hosts line, host keys)
 ansible-playbook -vv create_sap_vm.yml -i inventory_vm.ini \
   -e vm_root_password='...' \

@@ -99,6 +99,10 @@
   register: ocp_namespace_apply
   changed_when: "'created' in ocp_namespace_apply.stdout or 'configured' in ocp_namespace_apply.stdout"
 
+- name: Attach the guest to the lab network
+  ansible.builtin.include_tasks: openshift_lab_network.yml
+  when: ocp_lab_cidr | default('') | length > 0
+
 - name: Delete the existing OpenShift VM
   ansible.builtin.command:
     argv:
@@ -149,6 +153,44 @@
       ansible.builtin.file:
         path: "/tmp/{{ vm_name }}-openshift.yml"
         state: absent
+
+- name: Read the guest interfaces already attached
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - get
+      - vmi
+      - "{{ vm_name }}"
+      - -n
+      - "{{ ocp_namespace }}"
+      - -o
+      - jsonpath={.spec.domain.devices.interfaces[*].name}
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_vmi_ifaces
+  changed_when: false
+  failed_when: false
+  when: ocp_lab_address | default('') | length > 0
+
+- name: Restart the guest so the lab NIC is attached
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - delete
+      - vmi
+      - "{{ vm_name }}"
+      - -n
+      - "{{ ocp_namespace }}"
+      - --wait=true
+      - --timeout=300s
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_vmi_restart
+  changed_when: ocp_vmi_restart.stdout is search('deleted')
+  when:
+    - ocp_lab_address | default('') | length > 0
+    - (ocp_vmi_ifaces.rc | default(1)) == 0
+    - "'lab' not in (ocp_vmi_ifaces.stdout | default('')).split()"
 
 - name: Wait until the VirtualMachineInstance is Ready
   ansible.builtin.shell: |

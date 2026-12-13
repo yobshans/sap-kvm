@@ -375,3 +375,12 @@ ocp_node_selector: {}
 # One extra dedicated CPU for the QEMU emulator thread, matching the core
 # the KVM path reserves on each host NUMA node for emulator/iothread work.
 ocp_isolate_emulator_thread: true
+# Second NIC on the workers' lab subnet so later playbooks can SSH to the
+# guest. Empty ocp_lab_cidr leaves the guest on the pod network only.
+# ocp_lab_ip empty: pick a free address and reuse it from a ConfigMap.
+ocp_lab_cidr: 198.19.28.0/24
+ocp_lab_ip: ""
+ocp_lab_ip_start: 200
+ocp_lab_ip_end: 250
+ocp_lab_nad_name: "{{ vm_name }}-lab"
+ocp_guest_inventory_path: "{{ playbook_dir }}/inventory_guest.ini"

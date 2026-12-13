@@ -56,9 +56,9 @@ spec:
       evictionStrategy: None
       hostname: {{ vm_hostname }}
       ioThreadsPolicy: auto
-{% if ocp_node_selector | default({}) | length > 0 %}
+{% if (ocp_effective_node_selector | default(ocp_node_selector) | default({})) | length > 0 %}
       nodeSelector:
-{{ ocp_node_selector | to_nice_yaml(indent=2) | indent(8, true) }}
+{{ (ocp_effective_node_selector | default(ocp_node_selector)) | to_nice_yaml(indent=2) | indent(8, true) }}
 {% endif %}
       domain:
         cpu:
@@ -94,6 +94,12 @@ spec:
                 - name: ssh
                   port: 22
                   protocol: TCP
+{% if ocp_lab_address | default('') | length > 0 %}
+            - name: lab
+              model: virtio
+              macAddress: "{{ ocp_lab_mac }}"
+              bridge: {}
+{% endif %}
           disks:
             - name: rootdisk
               cache: none
@@ -113,6 +119,11 @@ spec:
       networks:
         - name: default
           pod: {}
+{% if ocp_lab_address | default('') | length > 0 %}
+        - name: lab
+          multus:
+            networkName: {{ ocp_lab_nad_name }}
+{% endif %}
       volumes:
         - name: rootdisk
           dataVolume:

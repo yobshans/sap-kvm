@@ -10,8 +10,10 @@
 - `sshpass` on the Ansible controller (and on `hypervisor` when jumping to the
   guest). Use `/usr/libexec/platform-python` on RHEL 9.6 and 10.2.
 - OpenShift Virtualization (`vm_platform=openshift`) runs on the bastion:
-  `oc` on `PATH`, and a kubeconfig (default `/root/cloud28-mno/kubeconfig`).
-  See [OpenShift Virtualization](openshift-virtualization.md).
+  `oc` on `PATH`, `python3`, and a kubeconfig (default
+  `/root/cloud28-mno/kubeconfig`). The lab address also needs the worker to
+  already be on that subnet. An OVS bridge without a localnet mapping needs
+  the NMState operator. See [OpenShift Virtualization](openshift-virtualization.md).
 
 KVM tasks use Ansible modules (`community.libvirt.virt` / `virt_pool` /
 `virt_volume`, `dnf`, `slurp`, `copy`, `setup`). The OpenShift path applies

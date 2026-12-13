@@ -66,6 +66,12 @@
     ansible_ssh_common_args: "{{ hostvars[inventory_hostname].guest_ssh_common_args }}"
     ansible_host_key_checking: false
 
+- name: Give the guest its lab address and write the inventory
+  ansible.builtin.include_tasks: openshift_lab_access.yml
+  when:
+    - (vm_platform | default('kvm')) == 'openshift'
+    - ocp_lab_address | default('') | length > 0
+
 - name: Wait for cloud-init boot finished marker
   ansible.builtin.wait_for:
     path: /var/lib/cloud/instance/boot-finished
@@ -84,7 +90,9 @@
   ansible.builtin.command: hostname -I
   register: ocp_guest_addrs
   changed_when: false
-  when: (vm_platform | default('kvm')) == 'openshift'
+  when:
+    - (vm_platform | default('kvm')) == 'openshift'
+    - ocp_lab_address | default('') | length == 0
   delegate_to: "{{ vm_name }}_guest"
   become: false
   vars:
@@ -100,14 +108,18 @@
     that:
       - ocp_guest_addrs.stdout.split() | length > 0
     fail_msg: "The guest did not report an address from hostname -I."
-  when: (vm_platform | default('kvm')) == 'openshift'
+  when:
+    - (vm_platform | default('kvm')) == 'openshift'
+    - ocp_lab_address | default('') | length == 0
 
 - name: Record the guest address
   ansible.builtin.set_fact:
     vm_ip: "{{ ocp_guest_addrs.stdout.split() | first }}"
-  when: (vm_platform | default('kvm')) == 'openshift'
+  when:
+    - (vm_platform | default('kvm')) == 'openshift'
+    - ocp_lab_address | default('') | length == 0
 
-- name: Update guest /etc/hosts with the NAT IP
+- name: Update guest /etc/hosts with the guest address
   ansible.builtin.include_tasks:
     file: hosts.yml
     apply:

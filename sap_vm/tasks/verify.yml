@@ -116,10 +116,24 @@
            '  Data disk:  ' + (ocp_data_storage_request | default(vm_data_disk_size) | string) + ' (' + vm_data_disk_path + ')' }}
       - "============================================"
 
+- name: Show how to SSH to the OpenShift guest
+  ansible.builtin.debug:
+    msg: >-
+      SSH: ssh root@{{ ocp_lab_address }}.
+      Inventory {{ ocp_guest_inventory_path }}, group sap_guests.
+      Pass -e ansible_password and -e ansible_ssh_pass.
+      This run also left a port-forward on 127.0.0.1:{{ ocp_ssh_local_port }}
+      (pid file /tmp/{{ vm_name }}-ssh-pf.pid).
+  when:
+    - (vm_platform | default('kvm')) == 'openshift'
+    - ocp_lab_address | default('') | length > 0
+
 - name: Show OpenShift SSH port-forward
   ansible.builtin.debug:
     msg: >-
       From this host: ssh -p {{ ocp_ssh_local_port }} root@127.0.0.1
       (oc port-forward pid file /tmp/{{ vm_name }}-ssh-pf.pid).
       Guest address {{ vm_ip }}.
-  when: (vm_platform | default('kvm')) == 'openshift'
+  when:
+    - (vm_platform | default('kvm')) == 'openshift'
+    - ocp_lab_address | default('') | length == 0

@@ -18,8 +18,8 @@ guest as a KubeVirt VirtualMachine from the bastion instead.
 - [How VM size is calculated](docs/vm-sizing.md) — CPU, NUMA, memory,
   hugepages, disks, NVMe passthrough, and clock configuration.
 - [OpenShift Virtualization](docs/openshift-virtualization.md) — KubeVirt
-  guest from the bastion (`vm_platform=openshift`), Ceph RBD disks, and the
-  explicit 76 vCPU / 274 GiB defaults.
+  guest from the bastion (`vm_platform=openshift`), Ceph RBD disks, an
+  address on `198.19.28.0/24`, and the explicit 76 vCPU / 274 GiB defaults.
 - [Hypervisor host tuning](docs/hypervisor-host-tuning.md) — CPU isolation,
   static hugepages, C1 C-states, CPU mitigations, KVM module tuning, and
   guest haltpoll / THP latency knobs.
