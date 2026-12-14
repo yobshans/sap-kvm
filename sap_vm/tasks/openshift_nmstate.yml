@@ -217,27 +217,25 @@
           printf 'Timed out waiting for the NMState operator\n' >&2
           exit 1
         fi
-        for crd in nmstates.nmstate.io nodenetworkstates.nmstate.io nodenetworkconfigurationpolicies.nmstate.io; do
-          ready=""
-          while (( SECONDS < deadline )); do
-            if {{ ocp_oc_bin }} get crd "$crd" >/dev/null 2>&1; then
-              ready=yes
-              break
-            fi
-            printf 'waiting for crd %s\n' "$crd"
-            sleep 5
-          done
-          if [[ -z "$ready" ]]; then
-            printf 'Timed out waiting for CRD %s\n' "$crd" >&2
-            exit 1
+        crd_deadline=$((SECONDS + 180))
+        while (( SECONDS < crd_deadline )); do
+          if {{ ocp_oc_bin }} get crd nmstates.nmstate.io >/dev/null 2>&1; then
+            exit 0
           fi
+          printf 'waiting for crd nmstates.nmstate.io\n'
+          sleep 5
         done
+        printf 'Timed out waiting for CRD nmstates.nmstate.io\n' >&2
+        exit 1
       args:
         executable: /bin/bash
       environment:
         KUBECONFIG: "{{ ocp_kubeconfig }}"
       changed_when: false
 
+    # The operator CSV owns only nmstates.nmstate.io. Creating this CR
+    # makes the operator install NodeNetworkState and
+    # NodeNetworkConfigurationPolicy.
     - name: Render the NMState operand
       ansible.builtin.template:
         src: openshift-nmstate-cr.yml.j2
