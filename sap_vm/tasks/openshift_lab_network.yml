@@ -105,7 +105,7 @@
       loop_control:
         label: "{{ item.name }}"
       register: ocp_lab_nncp_apply
-      changed_when: stdout is search('created|configured')
+      changed_when: "'created' in ocp_lab_nncp_apply.stdout or 'configured' in ocp_lab_nncp_apply.stdout"
 
     - name: Wait until the lab bridge mapping is available
       ansible.builtin.command:
@@ -168,7 +168,7 @@
       environment:
         KUBECONFIG: "{{ ocp_kubeconfig }}"
       register: ocp_lab_nad_apply
-      changed_when: stdout is search('created|configured')
+      changed_when: "'created' in ocp_lab_nad_apply.stdout or 'configured' in ocp_lab_nad_apply.stdout"
   always:
     - name: Remove the rendered lab network attachment
       ansible.builtin.file:
