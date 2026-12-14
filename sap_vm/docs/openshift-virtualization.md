@@ -1,0 +1,142 @@
+# OpenShift Virtualization
+
+`vm_platform=openshift` creates the SAP HANA guest as a KubeVirt
+VirtualMachine. The play runs on the bastion (`localhost`), not on the
+hypervisor. The KVM path is unchanged when `vm_platform` is omitted.
+
+```bash
+ansible-playbook -vv create_sap_vm.yml -i localhost, \
+  -e vm_platform=openshift \
+  -e vm_root_password='...'
+```
+
+Run that on the bastion, as a user who can read the kubeconfig. `oc` must
+be on `PATH`.
+
+## What is fixed, and what you can override
+
+OpenShift does not read the hypervisor and does not accept `auto`. If the
+`vm_*` size variables stay at `auto`, these defaults are used. They match
+the lab KVM guest (2 sockets, 19 cores, 2 threads, 274 GiB, 2 NUMA nodes).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ocp_vcpus` / `vm_vcpus` | `76` | Guest vCPUs. Must equal sockets × cores × threads |
+| `ocp_sockets` / `vm_sockets` | `2` | CPU sockets |
+| `ocp_cores_per_socket` / `vm_cores_per_socket` | `19` | Cores per socket |
+| `ocp_threads_per_core` / `vm_threads_per_core` | `2` | Threads per core |
+| `ocp_memory_mib` / `vm_memory_mib` | `280576` | 274 GiB. Multiple of 1024 |
+| `ocp_numa_nodes` / `vm_numa_nodes` | `2` | Guest NUMA nodes |
+| `ocp_numa_memory_mib` / `vm_numa_memory_mib` | `140288` | MiB per NUMA node. nodes × this must equal memory |
+| `ocp_root_disk_size` | `300Gi` | Root PVC. A non-auto `vm_disk_size` overrides it (`300G` is accepted and stored as `300Gi`) |
+| `ocp_data_disk_size` | `300Gi` | Blank data PVC. Replaces the KVM NVMe passthrough disk |
+| `ocp_storage_class` | `ocs-storagecluster-ceph-rbd` | Both PVCs |
+| `ocp_volume_mode` | `Block` | Raw block volume, so `cache=none` and `io=native` are valid |
+| `ocp_os_datasource` | `rhel10` | CDI DataSource for the root disk |
+| `ocp_os_datasource_namespace` | `openshift-virtualization-os-images` | DataSource namespace |
+| `ocp_kubeconfig` | `/root/cloud28-mno/kubeconfig` | Passed to `oc` as `KUBECONFIG` |
+| `ocp_namespace` | `sap-vm` | Namespace created if missing |
+| `ocp_ssh_local_port` | `2222` | Local port of `oc port-forward` |
+| `ocp_node_selector` | `{}` | Optional dict pinning the virt-launcher pod |
+| `ocp_isolate_emulator_thread` | `true` | Extra dedicated CPU for the QEMU emulator |
+| `ocp_lab_cidr` | `198.19.28.0/24` | Second NIC on this network. Empty disables it |
+| `ocp_lab_ip` | empty | Use this address, or pick a free one and reuse it |
+| `ocp_lab_ip_start` / `ocp_lab_ip_end` | `200` / `250` | Last-octet range scanned for a free address |
+| `ocp_guest_inventory_path` | `inventory_guest.ini` | Inventory written for later plays |
+| `ocp_nmstate_timeout` | `1200` | Seconds to wait for the NMState operator, then for the operand |
+| `compose_url` | `RHEL-10.2-updates-20261001.1` | After boot, `repo_update.yml` runs `dnf update` against this compose |
+
+A concrete `vm_vcpus`, `vm_sockets`, `vm_cores_per_socket`,
+`vm_threads_per_core`, `vm_memory_mib`, `vm_numa_nodes`, or
+`vm_numa_memory_mib` replaces the matching `ocp_*` default. The play fails
+if the numbers do not multiply out, or if memory is not a whole number of
+1 GiB hugepages.
+
+## How the guest is built
+
+- CPU model `host-passthrough`, features `rdtscp`, `invtsc`, and `x2apic`
+  required, `dedicatedCpuPlacement`, NUMA `guestMappingPassthrough`.
+  Dedicated CPU plus 1 GiB hugepages makes KubeVirt preallocate memory
+  (`allocation mode='immediate'`).
+- Memory balloon off. Each disk is virtio, `cache=none`, `io=native`, with
+  its own IO thread.
+- Root disk is a clone of the `rhel10` DataSource. Data disk is an empty
+  PVC on the same StorageClass. Both replace the hypervisor NVMe device.
+- Cloud-init is the same user-data as the KVM guest (root password, guest
+  repos from `guest_image_compose_url`, latency cmdline). The password is
+  stored in a Secret in `ocp_namespace`.
+- The pod network uses masquerade. Outbound traffic, including `dnf update`,
+  stays on that NIC. A second NIC takes an address on `ocp_lab_cidr`.
+- After SSH works, the existing post-boot and `dnf update` tasks run, so
+  the guest moves from the DataSource image to `compose_url`.
+
+## Lab address
+
+The play installs the Kubernetes NMState operator from the cluster catalog
+when the `NMState` operand is not already Available, then gives the guest a
+second NIC on `ocp_lab_cidr`. The operand's handler runs on worker nodes.
+OpenShift Virtualization and Multus must already be installed. Set
+`ocp_nmstate_catalog` and `ocp_nmstate_channel` when the operator is not in
+the default catalog.
+
+The play SSHes to the guest through a port-forward while it is configuring
+the second NIC. Later playbooks use the lab address.
+
+The bastion looks up workers that already have an address in `ocp_lab_cidr`.
+A node labeled `node-role.kubernetes.io/sap-vm-worker` is preferred. The
+worker's address stays on its bridge. The play does not move it.
+
+On an Open vSwitch bridge such as `br-ex`, the play adds an OVN localnet
+bridge mapping when that bridge does not already have one, then a
+NetworkAttachmentDefinition in the VM namespace. On a Linux bridge it uses
+the bridge CNI instead. The guest configures the address with NetworkManager
+and does not take the default route, so package updates stay on the pod
+network.
+
+The first run that adds the NIC restarts the guest once. Disks are kept.
+Pass the same CPU extra-vars you used to schedule the guest.
+
+A free address in `.200`–`.250` is stored in ConfigMap `<vm name>-lab-ip`
+and reused on the next run. `-e ocp_lab_ip=198.19.28.50` pins one. After
+TCP/22 answers on the lab address, the play writes `inventory_guest.ini`
+(gitignored, no password):
+
+```bash
+ansible-playbook -i inventory_guest.ini follow-on.yml \
+  -e ansible_password='...' \
+  -e ansible_ssh_pass='...'
+```
+
+`hosts:` is `sap_guests`. `-e ocp_lab_cidr=` leaves the guest on the pod
+network only.
+
+## What the worker must already have
+
+The play installs NMState when it is missing. It does not change CPU
+manager policy, hugepages, or the worker's own address.
+
+- CPU manager policy `static`, with enough dedicated CPUs for the guest
+  plus one emulator CPU when `ocp_isolate_emulator_thread` is true.
+- 1 GiB hugepages: at least `vm_memory_mib / 1024` pages free, and the
+  namespace allowed to request `hugepages-1Gi`.
+- A worker whose NUMA topology can back `guestMappingPassthrough`. The
+  guest is checked for `ocp_numa_nodes` nodes. Pin a worker with
+  `ocp_node_selector` when the cluster has more than one shape of node.
+- Egress from the guest to `compose_url` so `dnf update` can run.
+
+## Recreate
+
+```bash
+ansible-playbook -vv create_sap_vm.yml -i localhost, \
+  -e vm_platform=openshift \
+  -e vm_root_password='...' \
+  -e destroy_existing_vm=true
+```
+
+That deletes the VirtualMachine, both DataVolumes, the cloud-init Secret,
+and the SSH Service, then creates them again. The NMState operator, the
+lab NetworkAttachmentDefinition, and the address ConfigMap stay in place.
+
+The port-forward stays up after a successful run. The address for later
+plays is the lab address in `inventory_guest.ini`. The next run stops the
+previous port-forward for this VM. The pid is `/tmp/<vm_name>-ssh-pf.pid`.

@@ -1,12 +1,47 @@
 ---
-# create_sap_vm.yml — Create KVM VM for SAP HANA benchmarking
+# create_sap_vm.yml — Create a SAP HANA benchmark VM
+#
+# vm_platform=kvm (default)
+#   Libvirt guest on the hypervisor inventory group.
+#
+# vm_platform=openshift
+#   KubeVirt VirtualMachine from this host (the bastion). Uses oc and
+#   KUBECONFIG (default /root/cloud28-mno/kubeconfig). Size is explicit:
+#   the ocp_* defaults match the lab KVM guest (76 vCPUs, 274 GiB, 2 NUMA
+#   nodes). auto is not used. See sap_vm/docs/openshift-virtualization.md.
+
+- name: Create OpenShift Virtualization HANA VM
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: false
+  pre_tasks:
+    - name: Require vm_root_password extra-var
+      ansible.builtin.assert:
+        that:
+          - vm_root_password is defined
+          - vm_root_password | length > 0
+        fail_msg: >-
+          vm_root_password is required and is not stored in git.
+          Pass it when you run the playbook:
+            ansible-playbook -vv create_sap_vm.yml -i inventory_vm.ini -e vm_root_password='...'
+            ansible-playbook -vv create_sap_vm.yml -e vm_platform=openshift -e vm_root_password='...'
+      tags: [always]
+  tasks:
+    - name: Create the VM on OpenShift Virtualization
+      ansible.builtin.include_role:
+        name: sap_vm
+      when: (vm_platform | default('kvm')) == 'openshift'
 
 - name: Create KVM HANA VM
-  hosts: hypervisor
-  become: true
-  gather_facts: true
-
+  hosts: "{{ 'hypervisor' if (vm_platform | default('kvm')) == 'kvm' else 'localhost' }}"
+  become: false
+  gather_facts: false
   pre_tasks:
+    - name: Skip the KVM play when the platform is OpenShift
+      ansible.builtin.meta: end_play
+      when: (vm_platform | default('kvm')) == 'openshift'
+
     - name: Require vm_root_password extra-var
       ansible.builtin.assert:
         that:
@@ -18,5 +53,10 @@
             ansible-playbook -vv create_sap_vm.yml -i inventory_vm.ini -e vm_root_password='...'
       tags: [always]
 
+    - name: Gather hypervisor facts
+      ansible.builtin.setup:
+      become: true
+
   roles:
     - role: sap_vm
+      become: true

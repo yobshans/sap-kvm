@@ -1,0 +1,176 @@
+---
+# Attach the guest to the lab subnet the workers already use.
+# Install NMState when the operand is not already Available, then add an
+# OVN localnet mapping only when the bridge does not have one.
+
+- name: Install NMState
+  ansible.builtin.include_tasks: openshift_nmstate.yml
+
+- name: Choose a free address on {{ ocp_lab_cidr }}
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ role_path }}/files/openshift_lab_discover.sh"
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+    OC: "{{ ocp_oc_bin }}"
+    OCP_LAB_CIDR: "{{ ocp_lab_cidr }}"
+    OCP_LAB_IP: "{{ ocp_lab_ip | default('') }}"
+    OCP_LAB_IP_START: "{{ ocp_lab_ip_start }}"
+    OCP_LAB_IP_END: "{{ ocp_lab_ip_end }}"
+    OCP_NAMESPACE: "{{ ocp_namespace }}"
+    OCP_VM_NAME: "{{ vm_name }}"
+  register: ocp_lab_discover_raw
+  changed_when: false
+
+- name: Record the lab attachment
+  ansible.builtin.set_fact:
+    ocp_lab_discover: "{{ ocp_lab_discover_raw.stdout | from_json }}"
+
+- name: Record the lab address
+  ansible.builtin.set_fact:
+    ocp_lab_address: "{{ ocp_lab_discover.ip }}"
+    ocp_lab_prefix: "{{ ocp_lab_discover.prefix }}"
+    ocp_lab_mac: "{{ ocp_lab_discover.mac }}"
+    ocp_lab_mode: "{{ ocp_lab_discover.mode }}"
+    ocp_lab_physical_network: "{{ ocp_lab_discover.physical_network }}"
+    ocp_lab_apply_nncp: "{{ ocp_lab_discover.apply_nncp }}"
+    ocp_lab_gateway: "{{ ocp_lab_discover.gateway }}"
+    ocp_lab_bastion_src: "{{ ocp_lab_discover.bastion_src }}"
+    ocp_lab_bastion_route: "{{ ocp_lab_discover.bastion_route }}"
+    ocp_lab_bridge: "{{ ocp_lab_discover.bridge }}"
+    ocp_lab_nodes: "{{ ocp_lab_discover.nodes }}"
+
+- name: Show the lab address
+  ansible.builtin.debug:
+    msg:
+      - "lab address: {{ ocp_lab_address }}/{{ ocp_lab_prefix }} mac {{ ocp_lab_mac }}"
+      - "attachment: {{ ocp_lab_mode }} bridge {{ ocp_lab_bridge }} on {{ ocp_lab_nodes | map(attribute='name') | join(', ') }}"
+      - "gateway: {{ ocp_lab_gateway | default('') }}"
+      - "this host: {{ ocp_lab_bastion_src }} route {{ ocp_lab_bastion_route | default('connected') }}"
+      - "saved in configmap {{ ocp_namespace }}/{{ ocp_lab_discover.configmap }}"
+
+- name: Require a pinned node to be on the lab network
+  ansible.builtin.assert:
+    that:
+      - (ocp_node_selector['kubernetes.io/hostname'] | default('')) | length == 0 or (ocp_node_selector['kubernetes.io/hostname'] | default('')) in (ocp_lab_hostnames | default([]))
+    fail_msg: >-
+      ocp_node_selector pins {{ ocp_node_selector['kubernetes.io/hostname'] | default('') }},
+      which has no address in {{ ocp_lab_cidr }}.
+  vars:
+    ocp_lab_hostnames: "{{ (ocp_lab_nodes | map(attribute='hostname') | list) + (ocp_lab_nodes | map(attribute='name') | list) }}"
+
+- name: Keep the requested node selector
+  ansible.builtin.set_fact:
+    ocp_effective_node_selector: "{{ ocp_node_selector }}"
+  when: ocp_node_selector | length > 0
+
+- name: Pin the guest to the only lab worker
+  ansible.builtin.set_fact:
+    ocp_effective_node_selector:
+      kubernetes.io/hostname: "{{ ocp_lab_nodes[0].hostname }}"
+  when:
+    - ocp_node_selector | length == 0
+    - ocp_lab_nodes | length == 1
+
+- name: Leave the guest unpinned when several workers are on the lab network
+  ansible.builtin.set_fact:
+    ocp_effective_node_selector: {}
+  when:
+    - ocp_node_selector | length == 0
+    - ocp_lab_nodes | length > 1
+
+- name: Apply lab bridge mappings
+  when: ocp_lab_apply_nncp | bool
+  block:
+    - name: Render the lab bridge mappings
+      ansible.builtin.template:
+        src: openshift-lab-nncp.yml.j2
+        dest: "/tmp/{{ item.nncp_name }}.yml"
+        mode: "0600"
+      loop: "{{ ocp_lab_nodes }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Apply the lab bridge mappings
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - apply
+          - -f
+          - "/tmp/{{ item.nncp_name }}.yml"
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      loop: "{{ ocp_lab_nodes }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: ocp_lab_nncp_apply
+      changed_when: "'created' in ocp_lab_nncp_apply.stdout or 'configured' in ocp_lab_nncp_apply.stdout"
+
+    - name: Wait until the lab bridge mapping is available
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - wait
+          - "nncp/{{ item.nncp_name }}"
+          - --for=condition=Available=True
+          - --timeout=180s
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      loop: "{{ ocp_lab_nodes }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: false
+  always:
+    - name: Remove the rendered lab bridge mappings
+      ansible.builtin.file:
+        path: "/tmp/{{ item.nncp_name }}.yml"
+        state: absent
+      loop: "{{ ocp_lab_nodes }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+- name: Require Multus
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - get
+      - crd
+      - network-attachment-definitions.k8s.cni.cncf.io
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_multus_crd
+  failed_when: false
+  changed_when: false
+
+- name: Fail when Multus is not installed
+  ansible.builtin.fail:
+    msg: >-
+      This cluster has no NetworkAttachmentDefinition CRD.
+      OpenShift includes Multus; the lab NIC cannot be attached without it.
+  when: ocp_multus_crd.rc != 0
+
+- name: Apply the lab network attachment
+  block:
+    - name: Render the lab network attachment
+      ansible.builtin.template:
+        src: openshift-lab-nad.yml.j2
+        dest: "/tmp/{{ ocp_lab_nad_name }}-nad.yml"
+        mode: "0600"
+
+    - name: Apply the lab network attachment
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - apply
+          - -f
+          - "/tmp/{{ ocp_lab_nad_name }}-nad.yml"
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      register: ocp_lab_nad_apply
+      changed_when: "'created' in ocp_lab_nad_apply.stdout or 'configured' in ocp_lab_nad_apply.stdout"
+  always:
+    - name: Remove the rendered lab network attachment
+      ansible.builtin.file:
+        path: "/tmp/{{ ocp_lab_nad_name }}-nad.yml"
+        state: absent

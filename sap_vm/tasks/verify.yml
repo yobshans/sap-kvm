@@ -73,25 +73,29 @@
     command: get_xml
     name: "{{ vm_name }}"
   register: vcpupin_info
+  when: (vm_platform | default('kvm')) != 'openshift'
 
 - name: Display CPU pinning from domain XML
   ansible.builtin.debug:
     var: vcpupin_info.get_xml
+  when: (vm_platform | default('kvm')) != 'openshift'
 
 - name: Read hugepage usage after VM start
+  when: (vm_platform | default('kvm')) != 'openshift'
   ansible.builtin.slurp:
     src: "/sys/devices/system/node/node{{ item.0 }}/hugepages/hugepages-{{ hugepages_size_kb }}kB/{{ item.1 }}"
-  loop: "{{ hugepage_nodes | product(['nr_hugepages', 'free_hugepages']) | list }}"
+  loop: "{{ hugepage_nodes | default([]) | product(['nr_hugepages', 'free_hugepages']) | list }}"
   loop_control:
     label: "node{{ item.0 }}/{{ item.1 }}"
   register: hp_usage
 
 - name: Display hugepage usage
+  when: (vm_platform | default('kvm')) != 'openshift'
   ansible.builtin.debug:
     msg: >-
       Node {{ item.item.0 }} {{ item.item.1 }}:
       {{ item.content | b64decode | trim }}
-  loop: "{{ hp_usage.results }}"
+  loop: "{{ hp_usage.results | default([]) }}"
   loop_control:
     label: "node{{ item.item.0 }}/{{ item.item.1 }}"
 
@@ -105,9 +109,31 @@
       - "  vCPUs:      {{ vm_vcpus }}"
       - "  Memory:     {{ vm_memory_mib }} MiB"
       - "  NUMA nodes: {{ vm_numa_nodes }}"
-      - "  OS disk:    {{ vm_disk_size }} ({{ vm_disk_active_path }})"
+      - "  OS disk:    {{ ocp_root_storage_request | default(vm_disk_size) }} ({{ vm_disk_active_path }})"
       - >-
         {{ '  Data:       NVMe PCI passthrough ' + (vm_nvme_hostdevs | map(attribute='addr') | join(', '))
            if vm_nvme | bool else
-           '  Data disk:  ' + vm_data_disk_size | string + ' (' + vm_data_disk_path + ')' }}
+           '  Data disk:  ' + (ocp_data_storage_request | default(vm_data_disk_size) | string) + ' (' + vm_data_disk_path + ')' }}
       - "============================================"
+
+- name: Show how to SSH to the OpenShift guest
+  ansible.builtin.debug:
+    msg: >-
+      SSH: ssh root@{{ ocp_lab_address }}.
+      Inventory {{ ocp_guest_inventory_path }}, group sap_guests.
+      Pass -e ansible_password and -e ansible_ssh_pass.
+      This run also left a port-forward on 127.0.0.1:{{ ocp_ssh_local_port }}
+      (pid file /tmp/{{ vm_name }}-ssh-pf.pid).
+  when:
+    - (vm_platform | default('kvm')) == 'openshift'
+    - ocp_lab_address | default('') | length > 0
+
+- name: Show OpenShift SSH port-forward
+  ansible.builtin.debug:
+    msg: >-
+      From this host: ssh -p {{ ocp_ssh_local_port }} root@127.0.0.1
+      (oc port-forward pid file /tmp/{{ vm_name }}-ssh-pf.pid).
+      Guest address {{ vm_ip }}.
+  when:
+    - (vm_platform | default('kvm')) == 'openshift'
+    - ocp_lab_address | default('') | length == 0

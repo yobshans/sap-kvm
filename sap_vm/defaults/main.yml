@@ -3,6 +3,13 @@
 # KVM HANA VM — Role Defaults
 # ============================================================================
 
+# --- Where the guest runs ---
+# kvm: libvirt domain on the hypervisor inventory host (default).
+# openshift: KubeVirt VirtualMachine applied from the bastion with oc.
+# OpenShift does not derive size from host hardware. See ocp_* below and
+# docs/openshift-virtualization.md.
+vm_platform: kvm
+
 # --- VM identity ---
 vm_name: sap-kvm-vm
 vm_hostname: sap-kvm-vm
@@ -335,3 +342,53 @@ guest_update_packages: true
 # the whole ansible-playbook run's normal task timeout handling.
 guest_dnf_update_async: 3600
 guest_dnf_update_poll: 15
+
+# --- OpenShift Virtualization (vm_platform=openshift) ---
+# Concrete size of the lab KVM guest. vm_* left at "auto" resolves to these.
+# A non-auto vm_* value replaces the matching ocp_* CPU/memory default.
+# auto is rejected and is never sent to the cluster.
+ocp_kubeconfig: /root/cloud28-mno/kubeconfig
+ocp_oc_bin: oc
+ocp_namespace: sap-vm
+ocp_storage_class: ocs-storagecluster-ceph-rbd
+ocp_volume_mode: Block
+ocp_access_mode: ReadWriteOnce
+ocp_os_datasource: rhel10
+ocp_os_datasource_namespace: openshift-virtualization-os-images
+ocp_vcpus: 76
+ocp_sockets: 2
+ocp_cores_per_socket: 19
+ocp_threads_per_core: 2
+# 274 GiB. 1 GiB hugepages, so this must be a multiple of 1024 MiB.
+ocp_memory_mib: 280576
+ocp_numa_nodes: 2
+ocp_numa_memory_mib: 140288
+ocp_hugepage_size: 1Gi
+ocp_root_disk_size: 300Gi
+ocp_data_disk_size: 300Gi
+ocp_ssh_local_port: 2222
+# CDI import of the rhel10 DataSource plus boot.
+ocp_vm_ready_timeout: 3600
+# Empty dict schedules onto any worker that can satisfy the VM.
+# Example: {kubernetes.io/hostname: worker-0.example.com}
+ocp_node_selector: {}
+# One extra dedicated CPU for the QEMU emulator thread, matching the core
+# the KVM path reserves on each host NUMA node for emulator/iothread work.
+ocp_isolate_emulator_thread: true
+# Second NIC on the workers' lab subnet so later playbooks can SSH to the
+# guest. Empty ocp_lab_cidr leaves the guest on the pod network only.
+# ocp_lab_ip empty: pick a free address and reuse it from a ConfigMap.
+ocp_lab_cidr: 198.19.28.0/24
+ocp_lab_ip: ""
+ocp_lab_ip_start: 200
+ocp_lab_ip_end: 250
+ocp_lab_nad_name: "{{ vm_name }}-lab"
+ocp_guest_inventory_path: "{{ playbook_dir }}/inventory_guest.ini"
+# kubernetes-nmstate-operator. Empty catalog and channel are taken from
+# the cluster PackageManifest. redhat-operators is preferred when several
+# catalogs publish the operator.
+ocp_nmstate_namespace: openshift-nmstate
+ocp_nmstate_catalog: ""
+ocp_nmstate_catalog_namespace: ""
+ocp_nmstate_channel: ""
+ocp_nmstate_timeout: 1200

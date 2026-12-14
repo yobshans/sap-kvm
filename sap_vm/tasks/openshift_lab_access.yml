@@ -1,0 +1,120 @@
+---
+# The port-forward is only the bootstrap. Once this NIC has the lab address,
+# later playbooks SSH to it. The masquerade NIC keeps the default route.
+
+- name: Configure the lab address on the guest
+  ansible.builtin.shell: |
+    set -euo pipefail
+    if ! command -v nmcli >/dev/null; then
+      echo "nmcli is not installed in the guest" >&2
+      exit 1
+    fi
+    mac=$(printf '%s' "$LAB_MAC" | tr '[:upper:]' '[:lower:]')
+    iface=""
+    for _ in $(seq 1 30); do
+      iface=$(ip -o link | awk -v m="$mac" 'BEGIN{IGNORECASE=1} index(tolower($0), m) {gsub(/:$/, "", $2); print $2; exit}')
+      if [ -n "$iface" ]; then
+        break
+      fi
+      sleep 2
+    done
+    if [ -z "$iface" ]; then
+      echo "No guest NIC has MAC ${mac}" >&2
+      ip -o link >&2 || true
+      exit 1
+    fi
+    if nmcli -g NAME connection show | grep -qx sap-lab; then
+      nmcli connection modify sap-lab \
+        connection.interface-name "$iface" \
+        connection.autoconnect yes \
+        connection.autoconnect-priority 100 \
+        802-3-ethernet.mac-address "$mac" \
+        ipv4.method manual \
+        ipv4.addresses "${LAB_IP}/${LAB_PREFIX}" \
+        ipv4.never-default yes \
+        ipv6.method disabled
+    else
+      nmcli connection add type ethernet ifname "$iface" con-name sap-lab \
+        connection.autoconnect yes \
+        connection.autoconnect-priority 100 \
+        802-3-ethernet.mac-address "$mac" \
+        ipv4.method manual \
+        ipv4.addresses "${LAB_IP}/${LAB_PREFIX}" \
+        ipv4.never-default yes \
+        ipv6.method disabled
+    fi
+    if [ -n "${LAB_ROUTE}" ]; then
+      nmcli connection modify sap-lab ipv4.routes "${LAB_ROUTE}"
+    fi
+    nmcli -g NAME,TYPE connection show | while IFS=: read -r name type; do
+      if [ "$name" = "sap-lab" ]; then
+        continue
+      fi
+      bound=$(nmcli -g connection.interface-name connection show "$name" || true)
+      macbind=$(nmcli -g 802-3-ethernet.mac-address connection show "$name" || true)
+      macbind=$(printf '%s' "$macbind" | tr '[:upper:]' '[:lower:]')
+      if [ "$bound" = "$iface" ] || [ "$macbind" = "$mac" ]; then
+        nmcli connection delete "$name" || true
+      fi
+    done
+    nmcli connection up sap-lab
+    ok=0
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      if ip -4 -o addr show dev "$iface" | grep -q "${LAB_IP}/"; then
+        ok=1
+        break
+      fi
+      sleep 1
+    done
+    if [ "$ok" -ne 1 ]; then
+      echo "sap-lab did not configure ${LAB_IP} on ${iface}" >&2
+      ip -4 addr show dev "$iface" >&2 || true
+      exit 1
+    fi
+    if ip -4 route show default dev "$iface" | grep -q .; then
+      echo "Lab NIC installed a default route; outbound updates must stay on the pod network" >&2
+      ip -4 route show default dev "$iface" >&2 || true
+      exit 1
+    fi
+    ip -4 addr show dev "$iface"
+  args:
+    executable: /bin/bash
+  environment:
+    LAB_MAC: "{{ ocp_lab_mac }}"
+    LAB_IP: "{{ ocp_lab_address }}"
+    LAB_PREFIX: "{{ ocp_lab_prefix }}"
+    LAB_ROUTE: "{{ ocp_lab_bastion_route | default('') }}"
+  delegate_to: "{{ vm_name }}_guest"
+  become: false
+  vars:
+    ansible_user: root
+    ansible_password: "{{ vm_root_password }}"
+    ansible_ssh_pass: "{{ vm_root_password }}"
+    ansible_python_interpreter: /usr/libexec/platform-python
+    ansible_ssh_common_args: "{{ hostvars[inventory_hostname].guest_ssh_common_args }}"
+    ansible_host_key_checking: false
+
+- name: Wait until the lab address accepts SSH
+  ansible.builtin.wait_for:
+    host: "{{ ocp_lab_address }}"
+    port: 22
+    timeout: 300
+    delay: 2
+
+- name: Record the lab address as the guest address
+  ansible.builtin.set_fact:
+    vm_ip: "{{ ocp_lab_address }}"
+
+- name: Write the guest inventory
+  ansible.builtin.template:
+    src: inventory_guest.ini.j2
+    dest: "{{ ocp_guest_inventory_path }}"
+    mode: "0600"
+
+- name: Show how to SSH to the lab address
+  ansible.builtin.debug:
+    msg: >-
+      SSH: ssh root@{{ ocp_lab_address }}.
+      Inventory: {{ ocp_guest_inventory_path }} (group sap_guests).
+      Pass -e ansible_password and -e ansible_ssh_pass.
+      This run still uses the port-forward for its own guest tasks.

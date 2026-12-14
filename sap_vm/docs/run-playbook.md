@@ -3,9 +3,25 @@
 From the repository root:
 
 ```bash
-# Create the VM
+# Create the VM on the hypervisor (libvirt)
 ansible-playbook -vv create_sap_vm.yml -i inventory_vm.ini \
   -e vm_root_password='...'
+
+# Create the same shape of VM on OpenShift Virtualization.
+# Run on the bastion. -i localhost, avoids needing inventory_vm.ini.
+# Default kubeconfig is /root/cloud28-mno/kubeconfig.
+# Defaults: 76 vCPUs (2x19x2), 274 GiB, 2 NUMA nodes, 300Gi Ceph RBD disks
+# cloned from the rhel10 DataSource, then dnf-updated to compose_url
+# (RHEL-10.2-updates-20261001.1). See docs/openshift-virtualization.md.
+ansible-playbook -vv create_sap_vm.yml -i localhost, \
+  -e vm_platform=openshift \
+  -e vm_root_password='...'
+
+# That run writes inventory_guest.ini with the guest's 198.19.28.0/24 address.
+# The root password is not in the file.
+ansible-playbook -i inventory_guest.ini follow-on.yml \
+  -e ansible_password='...' \
+  -e ansible_ssh_pass='...'
 
 # Recreate from scratch (undefine VM, delete disk, ISO, hosts line, host keys)
 ansible-playbook -vv create_sap_vm.yml -i inventory_vm.ini \
@@ -79,6 +95,7 @@ Useful extra-vars:
 
 | Variable | Default | Purpose |
 |---|---|---|
+| `vm_platform` | `kvm` | `kvm` (libvirt on the hypervisor) or `openshift` (KubeVirt from the bastion). OpenShift sizing is in [OpenShift Virtualization](openshift-virtualization.md) |
 | `vm_root_password` | (required) | Guest root password; never stored in git |
 | `guest_image_compose_url` | TLV RHEL-10.2-20260507.1 (GA) compose | Sources the qcow2 and first-boot guest repos; needs `BaseOS/x86_64/images/` |
 | `compose_url` | TLV RHEL-10.2-updates-20261001.1 compose | Sources the repos the guest is repointed at after boot, then `dnf update` |

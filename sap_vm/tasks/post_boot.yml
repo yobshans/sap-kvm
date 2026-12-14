@@ -23,6 +23,7 @@
 
 - name: Update hypervisor /etc/hosts with the guest IP
   ansible.builtin.include_tasks: hosts.yml
+  when: (vm_platform | default('kvm')) != 'openshift'
   vars:
     guest_hosts_state: present
 
@@ -38,7 +39,9 @@
   ansible.builtin.add_host:
     name: "{{ vm_name }}_guest"
     groups: sap_guests
-    ansible_host: "{{ vm_ip }}"
+    ansible_host: "{{ guest_ansible_host | default(vm_ip) }}"
+    ansible_port: "{{ guest_ssh_port | default(22) | int }}"
+    ansible_ssh_port: "{{ guest_ssh_port | default(22) | int }}"
     ansible_user: root
     ansible_password: "{{ vm_root_password }}"
     ansible_ssh_pass: "{{ vm_root_password }}"
@@ -52,7 +55,7 @@
   ansible.builtin.wait_for_connection:
     delay: 20
     sleep: 10
-    timeout: 360
+    timeout: "{{ guest_ssh_wait_timeout | default(360) }}"
   delegate_to: "{{ vm_name }}_guest"
   become: false
   vars:
@@ -62,6 +65,12 @@
     ansible_python_interpreter: /usr/libexec/platform-python
     ansible_ssh_common_args: "{{ hostvars[inventory_hostname].guest_ssh_common_args }}"
     ansible_host_key_checking: false
+
+- name: Give the guest its lab address and write the inventory
+  ansible.builtin.include_tasks: openshift_lab_access.yml
+  when:
+    - (vm_platform | default('kvm')) == 'openshift'
+    - ocp_lab_address | default('') | length > 0
 
 - name: Wait for cloud-init boot finished marker
   ansible.builtin.wait_for:
@@ -77,7 +86,40 @@
     ansible_ssh_common_args: "{{ hostvars[inventory_hostname].guest_ssh_common_args }}"
     ansible_host_key_checking: false
 
-- name: Update guest /etc/hosts with the NAT IP
+- name: Read the guest address for /etc/hosts
+  ansible.builtin.command: hostname -I
+  register: ocp_guest_addrs
+  changed_when: false
+  when:
+    - (vm_platform | default('kvm')) == 'openshift'
+    - ocp_lab_address | default('') | length == 0
+  delegate_to: "{{ vm_name }}_guest"
+  become: false
+  vars:
+    ansible_user: root
+    ansible_password: "{{ vm_root_password }}"
+    ansible_ssh_pass: "{{ vm_root_password }}"
+    ansible_python_interpreter: /usr/libexec/platform-python
+    ansible_ssh_common_args: "{{ hostvars[inventory_hostname].guest_ssh_common_args }}"
+    ansible_host_key_checking: false
+
+- name: Require a guest address
+  ansible.builtin.assert:
+    that:
+      - ocp_guest_addrs.stdout.split() | length > 0
+    fail_msg: "The guest did not report an address from hostname -I."
+  when:
+    - (vm_platform | default('kvm')) == 'openshift'
+    - ocp_lab_address | default('') | length == 0
+
+- name: Record the guest address
+  ansible.builtin.set_fact:
+    vm_ip: "{{ ocp_guest_addrs.stdout.split() | first }}"
+  when:
+    - (vm_platform | default('kvm')) == 'openshift'
+    - ocp_lab_address | default('') | length == 0
+
+- name: Update guest /etc/hosts with the guest address
   ansible.builtin.include_tasks:
     file: hosts.yml
     apply:
@@ -92,6 +134,57 @@
         ansible_host_key_checking: false
   vars:
     guest_hosts_state: present
+
+- name: Grow the OpenShift root filesystem to the PVC
+  ansible.builtin.shell: |
+    set -u
+    src=$(findmnt -n -o SOURCE /)
+    dev="$src"
+    pk=$(lsblk -ndo PKNAME "$dev" 2>/dev/null | head -1 || true)
+    if [ -n "$pk" ]; then
+      parent="/dev/$pk"
+      partn=$(lsblk -ndo PARTN "$dev" 2>/dev/null | head -1 || true)
+      if [ -z "$partn" ]; then
+        partn=$(lsblk -ndo PARTN "$parent" 2>/dev/null | head -1 || true)
+        pk2=$(lsblk -ndo PKNAME "$parent" 2>/dev/null | head -1 || true)
+        if [ -n "$pk2" ]; then
+          parent="/dev/$pk2"
+        fi
+      fi
+      if [ -n "${partn:-}" ]; then
+        growpart "$parent" "$partn" || true
+        if [[ "$src" == /dev/mapper/* ]]; then
+          pvscan --cache || true
+          pv=$(pvs --noheadings -o pv_name | awk '{print $1; exit}')
+          if [ -n "${pv:-}" ]; then
+            pvresize "$pv" || true
+          fi
+          lvextend -l +100%FREE "$src" || true
+        fi
+      fi
+    fi
+    xfs_growfs / || resize2fs "$src" || true
+    findmnt -n -o SIZE /
+  args:
+    executable: /bin/bash
+  register: ocp_root_grow
+  changed_when: false
+  failed_when: false
+  when: (vm_platform | default('kvm')) == 'openshift'
+  delegate_to: "{{ vm_name }}_guest"
+  become: false
+  vars:
+    ansible_user: root
+    ansible_password: "{{ vm_root_password }}"
+    ansible_ssh_pass: "{{ vm_root_password }}"
+    ansible_python_interpreter: /usr/libexec/platform-python
+    ansible_ssh_common_args: "{{ hostvars[inventory_hostname].guest_ssh_common_args }}"
+    ansible_host_key_checking: false
+
+- name: Show the OpenShift root filesystem size
+  ansible.builtin.debug:
+    msg: "{{ ocp_root_grow.stdout | default('') }}"
+  when: (vm_platform | default('kvm')) == 'openshift'
 
 - name: Ensure libxcrypt-compat is installed on the guest
   ansible.builtin.dnf:

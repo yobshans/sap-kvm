@@ -1,0 +1,156 @@
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ vm_name }}-cloudinit
+  namespace: {{ ocp_namespace }}
+type: Opaque
+stringData:
+  userdata: |
+{{ ocp_cloud_init_userdata | indent(4, true) }}
+---
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: {{ vm_name }}
+  namespace: {{ ocp_namespace }}
+  labels:
+    app: sap-hana
+spec:
+  runStrategy: Always
+  dataVolumeTemplates:
+    - metadata:
+        name: {{ vm_name }}-root
+      spec:
+        sourceRef:
+          kind: DataSource
+          name: {{ ocp_os_datasource }}
+          namespace: {{ ocp_os_datasource_namespace }}
+        storage:
+          storageClassName: {{ ocp_storage_class }}
+          volumeMode: {{ ocp_volume_mode }}
+          accessModes:
+            - {{ ocp_access_mode }}
+          resources:
+            requests:
+              storage: {{ ocp_root_storage_request }}
+    - metadata:
+        name: {{ vm_name }}-data
+      spec:
+        source:
+          blank: {}
+        storage:
+          storageClassName: {{ ocp_storage_class }}
+          volumeMode: {{ ocp_volume_mode }}
+          accessModes:
+            - {{ ocp_access_mode }}
+          resources:
+            requests:
+              storage: {{ ocp_data_storage_request }}
+  template:
+    metadata:
+      labels:
+        app: sap-hana
+        kubevirt.io/domain: {{ vm_name }}
+    spec:
+      evictionStrategy: None
+      hostname: {{ vm_hostname }}
+      ioThreadsPolicy: auto
+{% if (ocp_effective_node_selector | default(ocp_node_selector) | default({})) | length > 0 %}
+      nodeSelector:
+{{ (ocp_effective_node_selector | default(ocp_node_selector)) | to_nice_yaml(indent=2) | indent(8, true) }}
+{% endif %}
+      domain:
+        cpu:
+          cores: {{ vm_cores_per_socket | int }}
+          sockets: {{ vm_sockets | int }}
+          threads: {{ vm_threads_per_core | int }}
+          model: host-passthrough
+          dedicatedCpuPlacement: true
+          isolateEmulatorThread: {{ ocp_isolate_emulator_thread | bool | ternary('true', 'false') }}
+          numa:
+            guestMappingPassthrough: {}
+          features:
+{% for feature in vm_cpu_features %}
+            - name: {{ feature }}
+              policy: require
+{% endfor %}
+        memory:
+          guest: {{ (vm_memory_mib | int) // 1024 }}Gi
+          hugepages:
+            pageSize: {{ ocp_hugepage_size }}
+        resources:
+          requests:
+            cpu: "{{ vm_vcpus | int }}"
+            memory: {{ (vm_memory_mib | int) // 1024 }}Gi
+        devices:
+          autoattachMemBalloon: false
+          rng: {}
+          interfaces:
+            - name: default
+              model: virtio
+              masquerade: {}
+              ports:
+                - name: ssh
+                  port: 22
+                  protocol: TCP
+{% if (ocp_lab_address | default('')) | length > 0 %}
+            - name: lab
+              model: virtio
+              macAddress: "{{ ocp_lab_mac }}"
+              bridge: {}
+{% endif %}
+          disks:
+            - name: rootdisk
+              cache: none
+              io: native
+              dedicatedIOThread: true
+              disk:
+                bus: virtio
+            - name: datadisk
+              cache: none
+              io: native
+              dedicatedIOThread: true
+              disk:
+                bus: virtio
+            - name: cloudinit
+              disk:
+                bus: virtio
+      networks:
+        - name: default
+          pod: {}
+{% if (ocp_lab_address | default('')) | length > 0 %}
+        - name: lab
+          multus:
+            networkName: {{ ocp_lab_nad_name }}
+{% endif %}
+      volumes:
+        - name: rootdisk
+          dataVolume:
+            name: {{ vm_name }}-root
+        - name: datadisk
+          dataVolume:
+            name: {{ vm_name }}-data
+        - name: cloudinit
+          cloudInitNoCloud:
+            # The Go field is UserDataSecretRef, but the API JSON name is
+            # secretRef. userDataSecretRef is dropped by the apiserver, which
+            # then rejects an empty cloudInitNoCloud.
+            secretRef:
+              name: {{ vm_name }}-cloudinit
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ vm_name }}-ssh
+  namespace: {{ ocp_namespace }}
+  labels:
+    app: sap-hana
+spec:
+  selector:
+    kubevirt.io/domain: {{ vm_name }}
+  ports:
+    - name: ssh
+      port: 22
+      targetPort: 22
+      protocol: TCP

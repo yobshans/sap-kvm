@@ -1,0 +1,20 @@
+apiVersion: nmstate.io/v1
+kind: NodeNetworkConfigurationPolicy
+metadata:
+  name: {{ item.nncp_name }}
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: {{ item.hostname | quote }}
+  desiredState:
+    ovn:
+      bridge-mappings:
+{% for mapping in item.mappings %}
+{% if mapping.localnet != ocp_lab_physical_network %}
+        - localnet: {{ mapping.localnet | quote }}
+          bridge: {{ mapping.bridge | quote }}
+          state: present
+{% endif %}
+{% endfor %}
+        - localnet: {{ ocp_lab_physical_network | quote }}
+          bridge: {{ item.bridge | quote }}
+          state: present

@@ -1,0 +1,32 @@
+{% if ocp_lab_mode == 'localnet' %}
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: {{ ocp_lab_nad_name }}
+  namespace: {{ ocp_namespace }}
+spec:
+  config: |-
+    {
+      "cniVersion": "0.3.1",
+      "name": {{ ocp_lab_nad_name | to_json }},
+      "type": "ovn-k8s-cni-overlay",
+      "topology": "localnet",
+      "physicalNetworkName": {{ ocp_lab_physical_network | to_json }},
+      "netAttachDefName": {{ (ocp_namespace ~ '/' ~ ocp_lab_nad_name) | to_json }}
+    }
+{% elif ocp_lab_mode == 'bridge' %}
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata:
+  name: {{ ocp_lab_nad_name }}
+  namespace: {{ ocp_namespace }}
+spec:
+  config: |-
+    {
+      "cniVersion": "0.3.1",
+      "name": {{ ocp_lab_nad_name | to_json }},
+      "type": "bridge",
+      "bridge": {{ ocp_lab_bridge | to_json }},
+      "macspoofchk": false
+    }
+{% endif %}

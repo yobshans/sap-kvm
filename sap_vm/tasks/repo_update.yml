@@ -111,8 +111,14 @@
       if [[ -n "${default_path}" ]]; then
           default_ver="$(basename "${default_path}" | sed 's/^vmlinuz-//')"
       fi
-      python3 -c 'import json,sys; print(json.dumps({"running":sys.argv[1],"newest":sys.argv[2],"default":sys.argv[3],"vmlinuz":sys.argv[4]}))' \
-        "${running}" "${newest}" "${default_ver}" "${vmlinuz}"
+      esc() {
+        local s=$1
+        s=${s//\\/\\\\}
+        s=${s//\"/\\\"}
+        printf '%s' "$s"
+      }
+      printf '{"running":"%s","newest":"%s","default":"%s","vmlinuz":"%s"}\n' \
+        "$(esc "${running}")" "$(esc "${newest}")" "$(esc "${default_ver}")" "$(esc "${vmlinuz}")"
   delegate_to: "{{ vm_name }}_guest"
   become: false
   register: guest_kernel_versions

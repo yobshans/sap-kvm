@@ -1,4 +1,5 @@
 inventory_vm.ini
+inventory_guest.ini
 __pycache__/
 *.pyc
 .ansible-tmp/
