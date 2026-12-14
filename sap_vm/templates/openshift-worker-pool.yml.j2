@@ -1,0 +1,15 @@
+apiVersion: machineconfiguration.openshift.io/v1
+kind: MachineConfigPool
+metadata:
+  name: {{ ocp_worker_role }}
+  labels:
+    machineconfiguration.openshift.io/role: {{ ocp_worker_role }}
+spec:
+  machineConfigSelector:
+    matchExpressions:
+      - key: machineconfiguration.openshift.io/role
+        operator: In
+        values: [worker, {{ ocp_worker_role }}]
+  nodeSelector:
+    matchLabels:
+      node-role.kubernetes.io/{{ ocp_worker_role }}: ""

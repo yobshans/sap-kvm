@@ -7,11 +7,17 @@ hypervisor. The KVM path is unchanged when `vm_platform` is omitted.
 ```bash
 ansible-playbook -vv create_sap_vm.yml -i localhost, \
   -e vm_platform=openshift \
-  -e vm_root_password='...'
+  -e vm_root_password='...' \
+  -e ocp_isolate_emulator_thread=false \
+  -e vm_vcpus=68 \
+  -e vm_sockets=2 \
+  -e vm_cores_per_socket=17 \
+  -e vm_threads_per_core=2
 ```
 
 Run that on the bastion, as a user who can read the kubeconfig. `oc` must
-be on `PATH`.
+be on `PATH`. Those CPU extra-vars are the size that fits the
+[worker pool](#worker-pool).
 
 ## What is fixed, and what you can override
 
@@ -37,7 +43,12 @@ the lab KVM guest (2 sockets, 19 cores, 2 threads, 274 GiB, 2 NUMA nodes).
 | `ocp_kubeconfig` | `/root/cloud28-mno/kubeconfig` | Passed to `oc` as `KUBECONFIG` |
 | `ocp_namespace` | `sap-vm` | Namespace created if missing |
 | `ocp_ssh_local_port` | `2222` | Local port of `oc port-forward` |
-| `ocp_node_selector` | `{}` | Optional dict pinning the virt-launcher pod |
+| `ocp_node_selector` | `{}` | Empty schedules on any prepared worker. Set a dict to pin one node |
+| `ocp_prepare_workers` | `true` | Label every Ready worker and apply the pool and PerformanceProfile before creating the guest |
+| `ocp_worker_role` | `sap-vm-worker` | MachineConfigPool, PerformanceProfile, and node role |
+| `ocp_worker_cpu_reserved` | `0-1,40-41` | Housekeeping CPUs in the PerformanceProfile |
+| `ocp_worker_cpu_isolated` | `2-39,42-79` | CPUs isolated for guaranteed pods |
+| `ocp_worker_update_timeout` | `7200` | Seconds to wait for workers joining the pool to reboot |
 | `ocp_isolate_emulator_thread` | `true` | Extra dedicated CPU for the QEMU emulator |
 | `ocp_lab_cidr` | `198.19.28.0/24` | Second NIC on this network. Empty disables it |
 | `ocp_lab_ip` | empty | Use this address, or pick a free one and reuse it |
@@ -83,7 +94,8 @@ The play SSHes to the guest through a port-forward while it is configuring
 the second NIC. Later playbooks use the lab address.
 
 The bastion looks up workers that already have an address in `ocp_lab_cidr`.
-A node labeled `node-role.kubernetes.io/sap-vm-worker` is preferred. The
+Every prepared worker is labeled `node-role.kubernetes.io/sap-vm-worker`, and
+the guest can schedule on any of them that shares the lab bridge. The
 worker's address stays on its bridge. The play does not move it.
 
 On an Open vSwitch bridge such as `br-ex`, the play adds an OVN localnet
@@ -110,19 +122,39 @@ ansible-playbook -i inventory_guest.ini follow-on.yml \
 `hosts:` is `sap_guests`. `-e ocp_lab_cidr=` leaves the guest on the pod
 network only.
 
-## What the worker must already have
+## Worker pool
 
-The play installs NMState when it is missing. It does not change CPU
-manager policy, hugepages, or the worker's own address.
+Before the VirtualMachine is created, the play prepares every Ready worker
+that is not a master or control-plane node:
 
-- CPU manager policy `static`, with enough dedicated CPUs for the guest
-  plus one emulator CPU when `ocp_isolate_emulator_thread` is true.
-- 1 GiB hugepages: at least `vm_memory_mib / 1024` pages free, and the
-  namespace allowed to request `hugepages-1Gi`.
-- A worker whose NUMA topology can back `guestMappingPassthrough`. The
-  guest is checked for `ocp_numa_nodes` nodes. Pin a worker with
-  `ocp_node_selector` when the cluster has more than one shape of node.
-- Egress from the guest to `compose_url` so `dnf update` can run.
+- MachineConfigPool `sap-vm-worker`
+- label `node-role.kubernetes.io/sap-vm-worker=`
+- removes a leftover bare `sap-vm-worker` label
+- PerformanceProfile `sap-vm-worker`
+
+The profile reserves CPUs `0-1,40-41`, isolates `2-39,42-79`, and allocates
+140 1Gi hugepages on NUMA node 0 and 140 on NUMA node 1. Topology policy is
+`best-effort`. Every selected worker must have 80 CPUs and enough memory
+for those pages plus `ocp_worker_memory_margin_gib` (16 GiB). A worker that
+does not match stops the play before any node is labeled.
+
+Workers joining the pool reboot, and the play waits until each is Ready
+with `kubevirt.io/cpumanager=true` and the hugepages allocated. The Node
+Tuning Operator and the Machine Config Operator must already be installed.
+
+The guest's node selector is `node-role.kubernetes.io/sap-vm-worker`. With
+the lab network enabled it also requires the worker hostname to be one that
+has the lab bridge, so the scheduler picks any prepared worker on that
+bridge. Set `ocp_node_selector` to pin one node. `-e ocp_prepare_workers=false`
+skips pool setup. A single lab worker is then pinned, and several lab
+workers leave the guest unpinned.
+
+This profile isolates 76 CPUs. Pods already running on the worker,
+including DaemonSets, take some of that set. A guest of 68 vCPUs
+(2 sockets, 17 cores, 2 threads) with `ocp_isolate_emulator_thread=false`
+fits. A guest that asks for every isolated CPU stops the play before
+the pool is applied. The play installs NMState when it is missing. Egress from
+the guest to `compose_url` is still required so `dnf update` can run.
 
 ## Recreate
 
@@ -130,12 +162,18 @@ manager policy, hugepages, or the worker's own address.
 ansible-playbook -vv create_sap_vm.yml -i localhost, \
   -e vm_platform=openshift \
   -e vm_root_password='...' \
+  -e ocp_isolate_emulator_thread=false \
+  -e vm_vcpus=68 \
+  -e vm_sockets=2 \
+  -e vm_cores_per_socket=17 \
+  -e vm_threads_per_core=2 \
   -e destroy_existing_vm=true
 ```
 
 That deletes the VirtualMachine, both DataVolumes, the cloud-init Secret,
-and the SSH Service, then creates them again. The NMState operator, the
-lab NetworkAttachmentDefinition, and the address ConfigMap stay in place.
+and the SSH Service, then creates them again. The worker pool,
+PerformanceProfile, node labels, NMState operator, lab
+NetworkAttachmentDefinition, and address ConfigMap stay in place.
 
 The port-forward stays up after a successful run. The address for later
 plays is the lab address in `inventory_guest.ini`. The next run stops the

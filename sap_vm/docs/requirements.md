@@ -11,7 +11,10 @@
   guest). Use `/usr/libexec/platform-python` on RHEL 9.6 and 10.2.
 - OpenShift Virtualization (`vm_platform=openshift`) runs on the bastion:
   `oc` on `PATH` and a kubeconfig (default `/root/cloud28-mno/kubeconfig`).
-  OpenShift Virtualization must already be installed. When the lab network
+  OpenShift Virtualization, the Machine Config Operator, and the Node
+  Tuning Operator must already be installed. The play labels every Ready
+  worker, applies MachineConfigPool and PerformanceProfile `sap-vm-worker`,
+  and waits while workers joining that pool reboot. When the lab network
   is left at its default, the play installs the Kubernetes NMState operator
   from the cluster catalog if the operand is not already Available, then
   attaches the guest to a worker bridge that already has an address in

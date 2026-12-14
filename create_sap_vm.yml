@@ -8,7 +8,9 @@
 #   KubeVirt VirtualMachine from this host (the bastion). Uses oc and
 #   KUBECONFIG (default /root/cloud28-mno/kubeconfig). Size is explicit:
 #   the ocp_* defaults match the lab KVM guest (76 vCPUs, 274 GiB, 2 NUMA
-#   nodes). auto is not used. See sap_vm/docs/openshift-virtualization.md.
+#   nodes). auto is not used. Ready workers are labeled and given the
+#   sap-vm-worker PerformanceProfile before the guest is created.
+#   See sap_vm/docs/openshift-virtualization.md.
 
 - name: Create OpenShift Virtualization HANA VM
   hosts: localhost

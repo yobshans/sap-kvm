@@ -121,6 +121,10 @@
       the lab network is enabled.
   when: ocp_kubevirt_crd.rc != 0
 
+- name: Prepare worker nodes for the guest
+  ansible.builtin.include_tasks: openshift_worker_prep.yml
+  when: ocp_prepare_workers | bool
+
 - name: Attach the guest to the lab network
   ansible.builtin.include_tasks: openshift_lab_network.yml
   when: ocp_lab_cidr | default('') | length > 0

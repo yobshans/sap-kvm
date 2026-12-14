@@ -1,0 +1,224 @@
+# Label every Ready worker and apply the MachineConfigPool and
+# PerformanceProfile before the VirtualMachine is created. One profile is
+# used for the whole pool, so every worker has to match its CPU and memory
+# shape. Workers joining the pool reboot. The guest then schedules on any
+# node in the pool.
+
+- name: Prepare the worker pool
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  block:
+    - name: Require the MachineConfigPool CRD
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - get
+          - crd
+          - machineconfigpools.machineconfiguration.openshift.io
+      register: ocp_mcp_crd
+      failed_when: false
+      changed_when: false
+
+    - name: Fail when the Machine Config Operator is missing
+      ansible.builtin.fail:
+        msg: >-
+          machineconfigpools.machineconfiguration.openshift.io is missing.
+          This play does not install the Machine Config Operator.
+      when: ocp_mcp_crd.rc != 0
+
+    - name: Require the PerformanceProfile CRD
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - get
+          - crd
+          - performanceprofiles.performance.openshift.io
+      register: ocp_performance_crd
+      failed_when: false
+      changed_when: false
+
+    - name: Fail when the Node Tuning Operator is missing
+      ansible.builtin.fail:
+        msg: >-
+          performanceprofiles.performance.openshift.io is missing. Install
+          the Node Tuning Operator before creating the guest. This play
+          does not install it.
+      when: ocp_performance_crd.rc != 0
+
+    - name: List worker nodes
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - get
+          - nodes
+          - -l
+          - node-role.kubernetes.io/worker
+          - -o
+          - json
+      register: ocp_worker_list
+      changed_when: false
+
+    - name: Record Ready workers
+      ansible.builtin.set_fact:
+        ocp_worker_candidates: "{{ lookup('template', 'openshift-worker-names.j2') | from_json }}"
+
+    - name: Record the workers to prepare
+      ansible.builtin.set_fact:
+        ocp_prepare_node_names: "{{ ocp_worker_candidates.names }}"
+        ocp_worker_skipped: "{{ ocp_worker_candidates.skipped }}"
+
+    - name: Show workers that will not join the pool
+      ansible.builtin.debug:
+        msg: >-
+          Skipping {{ ocp_worker_skipped | join(', ') }}
+          (control-plane node, or the node is not Ready).
+      when: ocp_worker_skipped | length > 0
+
+    - name: Fail when no Ready worker is available
+      ansible.builtin.fail:
+        msg: >-
+          No Ready worker nodes found. Masters and control-plane nodes are
+          not added to the {{ ocp_worker_role }} pool.
+      when: ocp_prepare_node_names | length == 0
+
+    - name: Require the guest to fit in the worker hugepages
+      ansible.builtin.assert:
+        that:
+          - ocp_worker_hugepages | length > 0
+          - (ocp_worker_cpu_reserved | string) | length > 0
+          - (ocp_worker_cpu_isolated | string) | length > 0
+          - ((vm_memory_mib | int) // 1024) <= (ocp_worker_hugepages | map(attribute='count') | map('int') | sum)
+        fail_msg: >-
+          Each worker allocates
+          {{ ocp_worker_hugepages | map(attribute='count') | map('int') | sum }}
+          1Gi hugepages. Guest memory is {{ (vm_memory_mib | int) // 1024 }}Gi.
+          Raise ocp_worker_hugepages or lower vm_memory_mib.
+
+    - name: Require every worker to match the performance profile
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ role_path }}/files/openshift_worker_nodes.sh"
+          - check-shape
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+        OCP_OC: "{{ ocp_oc_bin }}"
+        OCP_NODES: "{{ ocp_prepare_node_names | join(' ') }}"
+        OCP_RESERVED: "{{ ocp_worker_cpu_reserved }}"
+        OCP_ISOLATED: "{{ ocp_worker_cpu_isolated }}"
+        OCP_HUGEPAGES_GIB: "{{ ocp_worker_hugepages | map(attribute='count') | map('int') | sum }}"
+        OCP_MEMORY_MARGIN_GIB: "{{ ocp_worker_memory_margin_gib }}"
+        OCP_GUEST_CPUS: "{{ (vm_vcpus | int) + (ocp_isolate_emulator_thread | bool | ternary(1, 0)) }}"
+      register: ocp_worker_shape
+      changed_when: false
+
+    - name: Show the worker pool that will be applied
+      ansible.builtin.debug:
+        msg:
+          - "Workers: {{ ocp_prepare_node_names | join(', ') }}"
+          - "{{ ocp_worker_shape.stdout_lines }}"
+          - >-
+            Pool {{ ocp_worker_role }}: reserve {{ ocp_worker_cpu_reserved }},
+            isolate {{ ocp_worker_cpu_isolated }}.
+            A worker joining this pool reboots. Waiting up to
+            {{ ocp_worker_update_timeout }}s for CPU manager and hugepages.
+
+    - name: Apply the worker MachineConfigPool
+      block:
+        - name: Render the worker MachineConfigPool
+          ansible.builtin.template:
+            src: openshift-worker-pool.yml.j2
+            dest: "/tmp/{{ ocp_worker_role }}-pool.yml"
+            mode: "0600"
+
+        - name: Apply the worker MachineConfigPool
+          ansible.builtin.command:
+            argv:
+              - "{{ ocp_oc_bin }}"
+              - apply
+              - -f
+              - "/tmp/{{ ocp_worker_role }}-pool.yml"
+          register: ocp_worker_pool_apply
+          changed_when: "'created' in ocp_worker_pool_apply.stdout or 'configured' in ocp_worker_pool_apply.stdout"
+      always:
+        - name: Remove the rendered MachineConfigPool
+          ansible.builtin.file:
+            path: "/tmp/{{ ocp_worker_role }}-pool.yml"
+            state: absent
+
+    - name: Label prepared workers
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - label
+          - node
+          - "{{ item }}"
+          - "node-role.kubernetes.io/{{ ocp_worker_role }}="
+          - --overwrite
+      loop: "{{ ocp_prepare_node_names }}"
+      loop_control:
+        label: "{{ item }}"
+      register: ocp_worker_label
+      changed_when: "'not labeled' not in ocp_worker_label.stdout"
+
+    - name: Remove the legacy sap-vm-worker label
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - label
+          - node
+          - "{{ item }}"
+          - sap-vm-worker-
+      loop: "{{ ocp_prepare_node_names }}"
+      loop_control:
+        label: "{{ item }}"
+      register: ocp_worker_old_label
+      failed_when: ocp_worker_old_label.rc != 0 and 'not found' not in (ocp_worker_old_label.stderr | default(''))
+      changed_when: ocp_worker_old_label.rc == 0
+
+    - name: Apply the worker PerformanceProfile
+      block:
+        - name: Render the worker PerformanceProfile
+          ansible.builtin.template:
+            src: openshift-worker-performanceprofile.yml.j2
+            dest: "/tmp/{{ ocp_worker_role }}-performanceprofile.yml"
+            mode: "0600"
+
+        - name: Apply the worker PerformanceProfile
+          ansible.builtin.command:
+            argv:
+              - "{{ ocp_oc_bin }}"
+              - apply
+              - -f
+              - "/tmp/{{ ocp_worker_role }}-performanceprofile.yml"
+          register: ocp_worker_profile_apply
+          changed_when: "'created' in ocp_worker_profile_apply.stdout or 'configured' in ocp_worker_profile_apply.stdout"
+      always:
+        - name: Remove the rendered PerformanceProfile
+          ansible.builtin.file:
+            path: "/tmp/{{ ocp_worker_role }}-performanceprofile.yml"
+            state: absent
+
+    - name: Schedule the guest on any prepared worker
+      ansible.builtin.set_fact:
+        ocp_effective_node_selector: "{{ {('node-role.kubernetes.io/' ~ ocp_worker_role): ''} }}"
+      when: ocp_node_selector | length == 0
+
+    - name: Wait until prepared workers have CPU manager and 1Gi hugepages
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ role_path }}/files/openshift_worker_nodes.sh"
+          - check-ready
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+        OCP_OC: "{{ ocp_oc_bin }}"
+        OCP_NODES: "{{ ocp_prepare_node_names | join(' ') }}"
+        OCP_HUGEPAGES_GIB: "{{ ocp_worker_hugepages | map(attribute='count') | map('int') | sum }}"
+        OCP_GUEST_GIB: "{{ (vm_memory_mib | int) // 1024 }}"
+        OCP_WORKER_ROLE: "{{ ocp_worker_role }}"
+      register: ocp_worker_ready
+      changed_when: false
+      retries: "{{ [(ocp_worker_update_timeout | int // 30), 1] | max }}"
+      delay: 30
+      until: ocp_worker_ready.rc == 0

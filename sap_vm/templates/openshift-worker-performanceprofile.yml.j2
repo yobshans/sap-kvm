@@ -1,0 +1,29 @@
+apiVersion: performance.openshift.io/v2
+kind: PerformanceProfile
+metadata:
+  name: {{ ocp_worker_role }}
+spec:
+  nodeSelector:
+    node-role.kubernetes.io/{{ ocp_worker_role }}: ""
+  machineConfigPoolSelector:
+    machineconfiguration.openshift.io/role: {{ ocp_worker_role }}
+  cpu:
+    reserved: "{{ ocp_worker_cpu_reserved }}"
+    isolated: "{{ ocp_worker_cpu_isolated }}"
+    balanceIsolated: false
+  hugepages:
+    defaultHugepagesSize: 1G
+    pages:
+{% for page in ocp_worker_hugepages %}
+      - size: {{ page.size }}
+        count: {{ page.count | int }}
+        node: {{ page.node | int }}
+{% endfor %}
+  numa:
+    topologyPolicy: best-effort
+  workloadHints:
+    realTime: false
+    highPowerConsumption: true
+    perPodPowerManagement: false
+  realTimeKernel:
+    enabled: false

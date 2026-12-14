@@ -369,9 +369,32 @@ ocp_data_disk_size: 300Gi
 ocp_ssh_local_port: 2222
 # CDI import of the rhel10 DataSource plus boot.
 ocp_vm_ready_timeout: 3600
-# Empty dict schedules onto any worker that can satisfy the VM.
+# Empty dict: the guest schedules on any prepared worker
+# (node-role.kubernetes.io/<ocp_worker_role>). Set a dict to pin one node.
 # Example: {kubernetes.io/hostname: worker-0.example.com}
 ocp_node_selector: {}
+# Label every Ready worker and apply this MachineConfigPool and
+# PerformanceProfile before creating the guest. Workers joining the pool
+# reboot. The CPU lists and hugepages are one profile for the whole pool:
+# 80-thread nodes, CPUs 0-1 and 40-41 reserved, 140x1Gi pages on each of
+# 2 NUMA nodes. A worker with a different CPU count or too little memory
+# stops the play before anything is labeled.
+ocp_prepare_workers: true
+ocp_worker_role: sap-vm-worker
+ocp_worker_cpu_reserved: "0-1,40-41"
+ocp_worker_cpu_isolated: "2-39,42-79"
+ocp_worker_hugepages:
+  - size: 1G
+    count: 140
+    node: 0
+  - size: 1G
+    count: 140
+    node: 1
+# Memory that must remain outside the 1Gi hugepages, for the node OS.
+ocp_worker_memory_margin_gib: 16
+# Seconds to wait while workers joining the pool reboot and publish
+# kubevirt.io/cpumanager plus the 1Gi hugepages.
+ocp_worker_update_timeout: 7200
 # One extra dedicated CPU for the QEMU emulator thread, matching the core
 # the KVM path reserves on each host NUMA node for emulator/iothread work.
 ocp_isolate_emulator_thread: true

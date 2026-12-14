@@ -10,12 +10,22 @@ ansible-playbook -vv create_sap_vm.yml -i inventory_vm.ini \
 # Create the same shape of VM on OpenShift Virtualization.
 # Run on the bastion. -i localhost, avoids needing inventory_vm.ini.
 # Default kubeconfig is /root/cloud28-mno/kubeconfig.
-# Defaults: 76 vCPUs (2x19x2), 274 GiB, 2 NUMA nodes, 300Gi Ceph RBD disks
-# cloned from the rhel10 DataSource, then dnf-updated to compose_url
-# (RHEL-10.2-updates-20261001.1). See docs/openshift-virtualization.md.
+# First the play labels every Ready worker and applies MachineConfigPool
+# and PerformanceProfile sap-vm-worker (80 CPUs, 140x1Gi hugepages on each
+# NUMA node). Workers joining that pool reboot.
+# The profile isolates 76 CPUs, which are shared with pods already on the
+# node, so the guest that fits is 68 vCPUs with the emulator thread left
+# shared. Disks are 300Gi Ceph RBD cloned from the rhel10 DataSource, then
+# dnf-updated to compose_url (RHEL-10.2-updates-20261001.1).
+# See docs/openshift-virtualization.md.
 ansible-playbook -vv create_sap_vm.yml -i localhost, \
   -e vm_platform=openshift \
-  -e vm_root_password='...'
+  -e vm_root_password='...' \
+  -e ocp_isolate_emulator_thread=false \
+  -e vm_vcpus=68 \
+  -e vm_sockets=2 \
+  -e vm_cores_per_socket=17 \
+  -e vm_threads_per_core=2
 
 # That run writes inventory_guest.ini with the guest's 198.19.28.0/24 address.
 # The root password is not in the file.

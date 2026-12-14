@@ -70,6 +70,7 @@
     ocp_effective_node_selector:
       kubernetes.io/hostname: "{{ ocp_lab_nodes[0].hostname }}"
   when:
+    - not (ocp_prepare_workers | bool)
     - ocp_node_selector | length == 0
     - ocp_lab_nodes | length == 1
 
@@ -77,8 +78,21 @@
   ansible.builtin.set_fact:
     ocp_effective_node_selector: {}
   when:
+    - not (ocp_prepare_workers | bool)
     - ocp_node_selector | length == 0
     - ocp_lab_nodes | length > 1
+
+- name: Schedule the guest on any prepared lab worker
+  ansible.builtin.set_fact:
+    ocp_lab_schedule_hostnames: "{{ ocp_lab_nodes | map(attribute='hostname') | list }}"
+  when:
+    - ocp_prepare_workers | bool
+    - ocp_node_selector | length == 0
+
+- name: Show where the guest may schedule
+  ansible.builtin.debug:
+    msg: "Guest can schedule on {{ ocp_lab_schedule_hostnames | join(', ') }}"
+  when: (ocp_lab_schedule_hostnames | default([])) | length > 0
 
 - name: Apply lab bridge mappings
   when: ocp_lab_apply_nncp | bool

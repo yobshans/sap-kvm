@@ -60,6 +60,19 @@ spec:
       nodeSelector:
 {{ (ocp_effective_node_selector | default(ocp_node_selector)) | to_nice_yaml(indent=2) | indent(8, true) }}
 {% endif %}
+{%- if (ocp_lab_schedule_hostnames | default([])) | length > 0 %}
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+{% for host in ocp_lab_schedule_hostnames %}
+                      - {{ host | to_json }}
+{% endfor %}
+{% endif %}
       domain:
         cpu:
           cores: {{ vm_cores_per_socket | int }}

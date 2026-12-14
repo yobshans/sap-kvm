@@ -1,0 +1,11 @@
+{%- set ns = namespace(names=[], skipped=[]) -%}
+{%- for item in (ocp_worker_list.stdout | from_json)['items'] -%}
+{%- set labels = item.metadata.labels | default({}) -%}
+{%- set ready = item.status.conditions | default([]) | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | list -%}
+{%- if 'node-role.kubernetes.io/master' not in labels and 'node-role.kubernetes.io/control-plane' not in labels and (ready | length > 0) -%}
+{%- set ns.names = ns.names + [item.metadata.name] -%}
+{%- else -%}
+{%- set ns.skipped = ns.skipped + [item.metadata.name] -%}
+{%- endif -%}
+{%- endfor -%}
+{{ {'names': ns.names, 'skipped': ns.skipped} | to_json }}
