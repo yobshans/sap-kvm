@@ -110,8 +110,16 @@ Pass the same CPU extra-vars you used to schedule the guest.
 
 A free address in `.200`–`.250` is stored in ConfigMap `<vm name>-lab-ip`
 and reused on the next run. `-e ocp_lab_ip=198.19.28.50` pins one. After
-TCP/22 answers on the lab address, the play writes `inventory_guest.ini`
-(gitignored, no password):
+TCP/22 answers on the lab address, the play writes this host's `/etc/hosts`
+with `vm_hostname`.`vm_domain` (default
+`sap-kvm-vm.lab.eng.tlv2.redhat.com`) and `inventory_guest.ini`
+(gitignored, no password). The inventory host is that name, not the raw
+address. `-e vm_domain=rdu2.scalelab.redhat.com` selects another suffix.
+
+`sap-benchmark` should list that name under `[sap_vm]` and use the direct
+`[sap_vm:vars]` block from `inventory.ini.example`. The OpenShift guest is
+reached from this bastion. A `ProxyCommand` through the KVM hypervisor
+forwards via `ssh -W`, and an IPv4 target there is parsed as port 65535.
 
 ```bash
 ansible-playbook -i inventory_guest.ini follow-on.yml \

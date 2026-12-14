@@ -105,6 +105,11 @@
   ansible.builtin.set_fact:
     vm_ip: "{{ ocp_lab_address }}"
 
+- name: Publish {{ vm_fqdn }} on this host
+  ansible.builtin.include_tasks: hosts.yml
+  vars:
+    guest_hosts_state: present
+
 - name: Write the guest inventory
   ansible.builtin.template:
     src: inventory_guest.ini.j2
@@ -113,8 +118,14 @@
 
 - name: Show how to SSH to the lab address
   ansible.builtin.debug:
-    msg: >-
-      SSH: ssh root@{{ ocp_lab_address }}.
-      Inventory: {{ ocp_guest_inventory_path }} (group sap_guests).
-      Pass -e ansible_password and -e ansible_ssh_pass.
-      This run still uses the port-forward for its own guest tasks.
+    msg:
+      - "SSH: ssh root@{{ vm_fqdn }}"
+      - "/etc/hosts: {{ vm_ip }} {{ vm_fqdn }} {{ vm_hostname }}"
+      - "Inventory: {{ ocp_guest_inventory_path }} (group sap_guests)."
+      - >-
+        For sap-benchmark, put {{ vm_fqdn }} in [sap_vm] and use the direct
+        [sap_vm:vars] block. Do not ProxyCommand through the KVM hypervisor:
+        that jump parses an IPv4 target as port 65535, and this guest is
+        reached from this host.
+      - "Pass -e ansible_password and -e ansible_ssh_pass."
+      - "This run still uses the port-forward for its own guest tasks."

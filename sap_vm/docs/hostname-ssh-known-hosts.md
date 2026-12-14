@@ -17,6 +17,10 @@ the playbook runs against a remote `hypervisor`, guest SSH jumps through that
 host (`ProxyCommand` + `sshpass`). On `ansible_connection=local`, SSH is
 direct.
 
+An OpenShift guest is reached from the bastion on its lab address. After
+that address answers on port 22, the same `/etc/hosts` line is written on
+the bastion, and `inventory_guest.ini` uses the FQDN.
+
 Recreating the VM issues new host keys. Post-boot drops old entries in
 `/root/.ssh/known_hosts` for the IP, short name, and FQDN, then installs the
 current guest keys so interactive `ssh root@sap-kvm-vm.lab.eng.tlv2.redhat.com`

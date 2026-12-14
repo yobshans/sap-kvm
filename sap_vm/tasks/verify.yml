@@ -106,6 +106,7 @@
       - "  VM '{{ vm_name }}' created successfully!"
       - "============================================"
       - "  IP:         {{ vm_ip }}"
+      - "  Name:       {{ vm_fqdn }}"
       - "  vCPUs:      {{ vm_vcpus }}"
       - "  Memory:     {{ vm_memory_mib }} MiB"
       - "  NUMA nodes: {{ vm_numa_nodes }}"
@@ -119,8 +120,9 @@
 - name: Show how to SSH to the OpenShift guest
   ansible.builtin.debug:
     msg: >-
-      SSH: ssh root@{{ ocp_lab_address }}.
+      SSH: ssh root@{{ vm_fqdn }} ({{ ocp_lab_address }}).
       Inventory {{ ocp_guest_inventory_path }}, group sap_guests.
+      sap-benchmark [sap_vm] should use {{ vm_fqdn }} and a direct SSH connection.
       Pass -e ansible_password and -e ansible_ssh_pass.
       This run also left a port-forward on 127.0.0.1:{{ ocp_ssh_local_port }}
       (pid file /tmp/{{ vm_name }}-ssh-pf.pid).
