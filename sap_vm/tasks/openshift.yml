@@ -254,34 +254,46 @@
   changed_when: false
 
 - name: Stop a previous SSH port-forward for this VM
-  ansible.builtin.command:
-    argv:
-      - pkill
-      - -f
-      - "port-forward -n {{ ocp_namespace }} svc/{{ vm_name }}-ssh {{ ocp_ssh_local_port }}:22"
+  ansible.builtin.shell: |
+    set -euo pipefail
+    pidfile="/tmp/{{ vm_name }}-ssh-pf.pid"
+    if [ -f "$pidfile" ]; then
+      old=$(cat "$pidfile" || true)
+      if [ -n "$old" ]; then
+        kill "$old" 2>/dev/null || true
+        pkill -P "$old" 2>/dev/null || true
+      fi
+      rm -f "$pidfile"
+    fi
+    self=$$
+    pgrep -f "port-forward -n {{ ocp_namespace }} svc/{{ vm_name }}-ssh {{ ocp_ssh_local_port }}:22" | while read -r pid; do
+      if [ "$pid" != "$self" ]; then
+        kill "$pid" 2>/dev/null || true
+      fi
+    done
+    exit 0
+  args:
+    executable: /bin/bash
   changed_when: false
   failed_when: false
 
 - name: Start an SSH port-forward to the guest
   ansible.builtin.command:
     argv:
-      - "{{ ocp_oc_bin }}"
-      - port-forward
-      - -n
-      - "{{ ocp_namespace }}"
-      - "svc/{{ vm_name }}-ssh"
-      - "{{ ocp_ssh_local_port }}:22"
+      - bash
+      - -c
+      - |
+        set -euo pipefail
+        echo $$ > "/tmp/{{ vm_name }}-ssh-pf.pid"
+        while true; do
+          {{ ocp_oc_bin }} port-forward -n {{ ocp_namespace }} svc/{{ vm_name }}-ssh {{ ocp_ssh_local_port }}:22 >> "/tmp/{{ vm_name }}-ssh-pf.log" 2>&1 || true
+          sleep 2
+        done
   environment:
     KUBECONFIG: "{{ ocp_kubeconfig }}"
   async: 86400
   poll: 0
   changed_when: true
-
-- name: Record the SSH port-forward pid
-  ansible.builtin.shell: pgrep -f "port-forward -n {{ ocp_namespace }} svc/{{ vm_name }}-ssh {{ ocp_ssh_local_port }}:22" | head -n 1 > "/tmp/{{ vm_name }}-ssh-pf.pid"
-  args:
-    executable: /bin/bash
-  changed_when: false
 
 - name: Wait for the local SSH port
   ansible.builtin.wait_for:
@@ -291,11 +303,12 @@
     delay: 2
 
 - name: Fail if the SSH port-forward exited
-  ansible.builtin.command:
-    argv:
-      - pgrep
-      - -f
-      - "port-forward -n {{ ocp_namespace }} svc/{{ vm_name }}-ssh {{ ocp_ssh_local_port }}:22"
+  ansible.builtin.shell: |
+    set -euo pipefail
+    pid=$(cat "/tmp/{{ vm_name }}-ssh-pf.pid")
+    kill -0 "$pid"
+  args:
+    executable: /bin/bash
   changed_when: false
 
 - name: Point later SSH tasks at the port-forward
