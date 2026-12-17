@@ -1,12 +1,12 @@
 apiVersion: performance.openshift.io/v2
 kind: PerformanceProfile
 metadata:
-  name: {{ ocp_worker_role }}
+  name: {{ ocp_profile_name | default(ocp_worker_role) }}
 spec:
   nodeSelector:
-    node-role.kubernetes.io/{{ ocp_worker_role }}: ""
+    node-role.kubernetes.io/{{ ocp_profile_role | default(ocp_worker_role) }}: ""
   machineConfigPoolSelector:
-    machineconfiguration.openshift.io/role: {{ ocp_worker_role }}
+    machineconfiguration.openshift.io/role: {{ ocp_profile_role | default(ocp_worker_role) }}
   cpu:
     reserved: "{{ ocp_worker_cpu_reserved }}"
     isolated: "{{ ocp_worker_cpu_isolated }}"
@@ -27,3 +27,9 @@ spec:
     perPodPowerManagement: false
   realTimeKernel:
     enabled: false
+{% if (ocp_profile_kernel_args | default([])) | length > 0 %}
+  additionalKernelArgs:
+{% for arg in ocp_profile_kernel_args %}
+    - {{ arg | to_json }}
+{% endfor %}
+{% endif %}

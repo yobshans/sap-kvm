@@ -35,8 +35,10 @@ the lab KVM guest (2 sockets, 19 cores, 2 threads, 274 GiB, 2 NUMA nodes).
 | `ocp_numa_nodes` / `vm_numa_nodes` | `2` | Guest NUMA nodes |
 | `ocp_numa_memory_mib` / `vm_numa_memory_mib` | `140288` | MiB per NUMA node. nodes × this must equal memory |
 | `ocp_root_disk_size` | `300Gi` | Root PVC. A non-auto `vm_disk_size` overrides it (`300G` is accepted and stored as `300Gi`) |
-| `ocp_data_disk_size` | `300Gi` | Blank data PVC. Replaces the KVM NVMe passthrough disk |
-| `ocp_storage_class` | `ocs-storagecluster-ceph-rbd` | Both PVCs |
+| `ocp_data_backend` | `ceph` | `ceph` keeps the blank data PVC. `nvme` passes the worker PM1725b through instead |
+| `ocp_nvme_node` | empty | Required for `nvme`. `kubernetes.io/hostname` of the one worker that gives up its NVMe |
+| `ocp_data_disk_size` | `300Gi` | Blank data PVC when `ocp_data_backend=ceph` |
+| `ocp_storage_class` | `ocs-storagecluster-ceph-rbd` | Root PVC, and the data PVC when `ocp_data_backend=ceph` |
 | `ocp_volume_mode` | `Block` | Raw block volume, so `cache=none` and `io=native` are valid |
 | `ocp_os_datasource` | `rhel10` | CDI DataSource for the root disk |
 | `ocp_os_datasource_namespace` | `openshift-virtualization-os-images` | DataSource namespace |
@@ -69,10 +71,16 @@ if the numbers do not multiply out, or if memory is not a whole number of
   required, `dedicatedCpuPlacement`, NUMA `guestMappingPassthrough`.
   Dedicated CPU plus 1 GiB hugepages makes KubeVirt preallocate memory
   (`allocation mode='immediate'`).
-- Memory balloon off. Each disk is virtio, `cache=none`, `io=native`, with
+- Memory balloon off. Each virtio disk is `cache=none`, `io=native`, with
   its own IO thread.
-- Root disk is a clone of the `rhel10` DataSource. Data disk is an empty
-  PVC on the same StorageClass. Both replace the hypervisor NVMe device.
+- Root disk is a clone of the `rhel10` DataSource on `ocp_storage_class`.
+  With `ocp_data_backend=ceph` (the default) the HANA disk is an empty PVC
+  on that same class. `/hana/data` and `/hana/log` then share one virtio
+  disk, and each write waits for the Ceph replicas.
+- `ocp_data_backend=nvme` does not create that PVC. The guest gets the
+  worker's NVMe controller (`144D:A822`, the Dell PM1725b) as a PCI
+  device and sees `/dev/nvme0n1`, which is what
+  `install_sap_hana.yml` partitions. The root disk stays on Ceph.
 - Cloud-init is the same user-data as the KVM guest (root password, guest
   repos from `guest_image_compose_url`, latency cmdline). The password is
   stored in a Secret in `ocp_namespace`.
@@ -129,6 +137,48 @@ ansible-playbook -i inventory_guest.ini follow-on.yml \
 
 `hosts:` is `sap_guests`. `-e ocp_lab_cidr=` leaves the guest on the pod
 network only.
+
+## HANA on the local NVMe
+
+`ocp_data_backend=ceph` is the right disk for a guest that can tolerate
+replicated writes. PBO commit latency does not. The KVM guest passes the
+PM1725b through with `vm_nvme=true`. The OpenShift equivalent:
+
+```bash
+ansible-playbook -vv create_sap_vm.yml -i localhost, \
+  -e vm_platform=openshift \
+  -e vm_root_password='...' \
+  -e ocp_isolate_emulator_thread=false \
+  -e vm_vcpus=68 \
+  -e vm_sockets=2 \
+  -e vm_cores_per_socket=17 \
+  -e vm_threads_per_core=2 \
+  -e ocp_data_backend=nvme \
+  -e ocp_nvme_node=<worker kubernetes.io/hostname> \
+  -e destroy_existing_vm=true
+```
+
+Before that run, remove the Ceph OSD that uses the PM1725b on
+`ocp_nvme_node`. The play stops if a `rook-ceph-osd` pod is still
+scheduled there. It does not delete OSDs, and it does not touch the
+disks on the other workers.
+
+What the play changes on that one worker:
+
+- MachineConfigPool and PerformanceProfile `sap-vm-nvme`, with
+  `intel_iommu=on` and `iommu=pt`. The shared `sap-vm-worker` profile
+  is unchanged, so the other workers do not reboot for this.
+- A vfio-pci MachineConfig for `144D:A822`. The node reboots into that
+  pool. The PM1725b is bound to vfio and is no longer a host block device.
+- HyperConverged `permittedHostDevices` allows that vendor:device pair.
+  The allow-list is cluster-wide. The device is advertised only on the
+  node where vfio owns it.
+- The VirtualMachine requests `devices.kubevirt.io/pm1725b` and is pinned
+  to `ocp_nvme_node`.
+
+Putting `/hana/log` on a second Ceph PVC gives it a separate IO thread,
+which the root and data disks already have. The commit still crosses the
+network to three replicas, so that does not get near the NVMe latency.
 
 ## Worker pool
 

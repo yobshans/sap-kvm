@@ -34,6 +34,7 @@ spec:
           resources:
             requests:
               storage: {{ ocp_root_storage_request }}
+{% if ocp_data_backend != 'nvme' %}
     - metadata:
         name: {{ vm_name }}-data
       spec:
@@ -47,6 +48,7 @@ spec:
           resources:
             requests:
               storage: {{ ocp_data_storage_request }}
+{% endif %}
   template:
     metadata:
       labels:
@@ -96,6 +98,11 @@ spec:
           requests:
             cpu: "{{ vm_vcpus | int }}"
             memory: {{ (vm_memory_mib | int) // 1024 }}Gi
+{% if ocp_data_backend == 'nvme' %}
+            {{ ocp_nvme_resource_name | to_json }}: "1"
+          limits:
+            {{ ocp_nvme_resource_name | to_json }}: "1"
+{% endif %}
         devices:
           autoattachMemBalloon: false
           rng: {}
@@ -120,15 +127,22 @@ spec:
               dedicatedIOThread: true
               disk:
                 bus: virtio
+{% if ocp_data_backend != 'nvme' %}
             - name: datadisk
               cache: none
               io: native
               dedicatedIOThread: true
               disk:
                 bus: virtio
+{% endif %}
             - name: cloudinit
               disk:
                 bus: virtio
+{% if ocp_data_backend == 'nvme' %}
+          hostDevices:
+            - name: hana-nvme
+              deviceName: {{ ocp_nvme_resource_name }}
+{% endif %}
       networks:
         - name: default
           pod: {}
@@ -141,9 +155,11 @@ spec:
         - name: rootdisk
           dataVolume:
             name: {{ vm_name }}-root
+{% if ocp_data_backend != 'nvme' %}
         - name: datadisk
           dataVolume:
             name: {{ vm_name }}-data
+{% endif %}
         - name: cloudinit
           cloudInitNoCloud:
             # The Go field is UserDataSecretRef, but the API JSON name is

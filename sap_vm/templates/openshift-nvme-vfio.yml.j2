@@ -1,0 +1,60 @@
+apiVersion: machineconfiguration.openshift.io/v1
+kind: MachineConfig
+metadata:
+  name: 99-{{ ocp_nvme_role }}-vfio
+  labels:
+    machineconfiguration.openshift.io/role: {{ ocp_nvme_role }}
+spec:
+  config:
+    ignition:
+      version: 3.2.0
+    storage:
+      files:
+        - path: /etc/modprobe.d/vfio-pci.conf
+          mode: 420
+          contents:
+            inline: |
+              options vfio-pci ids={{ ocp_nvme_pci_selector | lower }}
+        - path: /etc/modules-load.d/vfio-pci.conf
+          mode: 420
+          contents:
+            inline: |
+              vfio-pci
+              vfio
+              vfio_iommu_type1
+        - path: /usr/local/bin/sap-nvme-vfio
+          mode: 493
+          contents:
+            inline: |
+              #!/bin/bash
+              set -euo pipefail
+              modprobe vfio-pci
+              want_vendor="0x{{ ocp_nvme_pci_selector.split(':')[0] | lower }}"
+              want_device="0x{{ ocp_nvme_pci_selector.split(':')[1] | lower }}"
+              shopt -s nullglob
+              for dev in /sys/bus/pci/devices/*; do
+                vendor=$(tr -d '[:space:]' < "$dev/vendor")
+                device=$(tr -d '[:space:]' < "$dev/device")
+                [[ "$vendor" == "$want_vendor" && "$device" == "$want_device" ]] || continue
+                bdf=$(basename "$dev")
+                if [[ -e "$dev/driver/unbind" ]]; then
+                  echo "$bdf" > "$dev/driver/unbind" || true
+                fi
+                echo vfio-pci > "$dev/driver_override"
+                echo "$bdf" > /sys/bus/pci/drivers/vfio-pci/bind
+              done
+    systemd:
+      units:
+        - name: sap-nvme-vfio.service
+          enabled: true
+          contents: |
+            [Unit]
+            Description=Bind the SAP HANA NVMe device to vfio-pci
+            After=systemd-modules-load.service
+            Before=kubelet.service
+            ConditionPathExists=/usr/local/bin/sap-nvme-vfio
+            [Service]
+            Type=oneshot
+            ExecStart=/usr/local/bin/sap-nvme-vfio
+            [Install]
+            WantedBy=multi-user.target

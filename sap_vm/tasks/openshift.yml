@@ -36,6 +36,8 @@
       - ((vm_memory_mib | int) % 1024) == 0
       - (ocp_root_storage_request | string) is match('^[0-9]+(Gi|Ti)$')
       - (ocp_data_storage_request | string) is match('^[0-9]+(Gi|Ti)$')
+      - ocp_data_backend in ['ceph', 'nvme']
+      - ocp_data_backend != 'nvme' or (ocp_nvme_node | length > 0)
     fail_msg: >-
       OpenShift Virtualization does not size the guest from the hypervisor.
       Leave vm_vcpus, vm_sockets, vm_cores_per_socket, vm_threads_per_core,
@@ -44,6 +46,7 @@
       of them to a number. vCPUs must equal sockets x cores x threads.
       Memory must equal vm_numa_nodes x vm_numa_memory_mib and be a multiple
       of 1024 MiB (1Gi hugepages). Disk sizes must look like 300Gi or 1Ti.
+      ocp_data_backend is ceph or nvme. nvme also needs ocp_nvme_node.
 
 - name: Show the OpenShift guest size
   ansible.builtin.debug:
@@ -52,7 +55,11 @@
       - "namespace: {{ ocp_namespace }}"
       - "vCPUs: {{ vm_vcpus }} ({{ vm_sockets }} sockets x {{ vm_cores_per_socket }} cores x {{ vm_threads_per_core }} threads)"
       - "memory: {{ vm_memory_mib }} MiB ({{ (vm_memory_mib | int) // 1024 }}Gi, {{ vm_numa_nodes }} NUMA nodes x {{ vm_numa_memory_mib }} MiB)"
-      - "disks: root {{ ocp_root_storage_request }}, data {{ ocp_data_storage_request }} on {{ ocp_storage_class }}"
+      - >-
+        disks: root {{ ocp_root_storage_request }} on {{ ocp_storage_class }},
+        data {{ ocp_nvme_pci_selector ~ ' on ' ~ ocp_nvme_node
+        if ocp_data_backend == 'nvme'
+        else ocp_data_storage_request ~ ' on ' ~ ocp_storage_class }}
       - "image: DataSource {{ ocp_os_datasource_namespace }}/{{ ocp_os_datasource }}"
       - "update compose: {{ compose_url }}"
 
@@ -128,6 +135,10 @@
 - name: Attach the guest to the lab network
   ansible.builtin.include_tasks: openshift_lab_network.yml
   when: ocp_lab_cidr | default('') | length > 0
+
+- name: Pass the worker NVMe device into the guest
+  ansible.builtin.include_tasks: openshift_nvme.yml
+  when: ocp_data_backend == 'nvme'
 
 - name: Delete the existing OpenShift VM
   ansible.builtin.command:
@@ -320,6 +331,7 @@
     guest_ansible_host: 127.0.0.1
     guest_ssh_port: "{{ ocp_ssh_local_port | int }}"
     guest_ssh_wait_timeout: 900
-    vm_nvme: false
+    vm_nvme: "{{ ocp_data_backend == 'nvme' }}"
+    vm_nvme_hostdevs: "{{ [{'addr': ocp_nvme_node ~ ' ' ~ ocp_nvme_pci_selector}] if ocp_data_backend == 'nvme' else [] }}"
     vm_disk_active_path: "pvc/{{ vm_name }}-root ({{ ocp_storage_class }})"
-    vm_data_disk_path: "pvc/{{ vm_name }}-data ({{ ocp_storage_class }})"
+    vm_data_disk_path: "{{ 'NVMe ' ~ ocp_nvme_pci_selector if ocp_data_backend == 'nvme' else 'pvc/' ~ vm_name ~ '-data (' ~ ocp_storage_class ~ ')' }}"

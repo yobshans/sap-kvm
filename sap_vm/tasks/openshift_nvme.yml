@@ -1,0 +1,278 @@
+# Pass the Dell PM1725b on one worker into the guest.
+# The vfio MachineConfig and the IOMMU kernel arguments apply only to
+# ocp_nvme_node. permittedHostDevices is cluster-wide, but KubeVirt
+# advertises the device only where it is bound to vfio-pci, so the other
+# workers keep the nvme driver and their Ceph OSDs.
+# Removing the OSD is left to the operator. A live OSD on this node
+# stops the play before any vfio config is applied.
+
+- name: Require the NVMe worker name
+  ansible.builtin.assert:
+    that:
+      - ocp_nvme_node | length > 0
+      - ocp_nvme_pci_selector is match('^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}$')
+      - ocp_nvme_resource_name is match('^[a-z0-9.-]+/[a-zA-Z0-9._-]+$')
+    fail_msg: >-
+      ocp_data_backend=nvme needs ocp_nvme_node set to the worker's
+      kubernetes.io/hostname. ocp_nvme_pci_selector is a vendor:device id
+      (default 144D:A822, the Dell PM1725b).
+
+- name: Read the NVMe worker
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - get
+      - node
+      - "{{ ocp_nvme_node }}"
+      - -o
+      - json
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_nvme_node_raw
+  changed_when: false
+
+- name: Require the NVMe worker to be a prepared lab worker
+  ansible.builtin.assert:
+    that:
+      - not (ocp_prepare_workers | bool) or ocp_nvme_node in (ocp_prepare_node_names | default([]))
+      - (ocp_lab_schedule_hostnames | default([])) | length == 0 or ocp_nvme_node in ocp_lab_schedule_hostnames
+      - (ocp_node_selector['kubernetes.io/hostname'] | default('')) | length == 0 or (ocp_node_selector['kubernetes.io/hostname'] | default('')) == ocp_nvme_node
+    fail_msg: >-
+      {{ ocp_nvme_node }} must be a Ready worker
+      {{ ocp_prepare_node_names | default([]) | join(', ') }},
+      it must be one of the lab hosts the guest can schedule on, and it
+      must match ocp_node_selector when that pins a hostname.
+
+- name: List Ceph OSD pods
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - get
+      - pods
+      - -n
+      - "{{ ocp_ceph_namespace }}"
+      - -l
+      - app=rook-ceph-osd
+      - -o
+      - json
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_osd_pods
+  changed_when: false
+  failed_when: false
+
+- name: Refuse to bind vfio while this worker still runs a Ceph OSD
+  ansible.builtin.assert:
+    that:
+      - ocp_node_osds | length == 0
+    fail_msg: >-
+      {{ ocp_nvme_node }} still runs Ceph OSD
+      {{ ocp_node_osds | map(attribute='metadata.name') | join(', ') }}.
+      Remove that OSD and confirm the PM1725b is no longer a Ceph disk
+      before ocp_data_backend=nvme. This play does not delete OSDs.
+      The vfio bind is only applied to {{ ocp_nvme_node }}; the other
+      workers keep their disks.
+  vars:
+    ocp_node_osds: >-
+      {{ ((ocp_osd_pods.stdout | from_json).items | default([]))
+         | selectattr('spec.nodeName', 'equalto', ocp_nvme_node)
+         | list
+         if ocp_osd_pods.rc == 0 else [] }}
+
+- name: Apply the NVMe MachineConfigPool
+  block:
+    - name: Render the NVMe MachineConfigPool
+      ansible.builtin.template:
+        src: openshift-nvme-pool.yml.j2
+        dest: "/tmp/{{ ocp_nvme_role }}-pool.yml"
+        mode: "0600"
+
+    - name: Apply the NVMe MachineConfigPool
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - apply
+          - -f
+          - "/tmp/{{ ocp_nvme_role }}-pool.yml"
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      register: ocp_nvme_pool_apply
+      changed_when: "'created' in ocp_nvme_pool_apply.stdout or 'configured' in ocp_nvme_pool_apply.stdout"
+  always:
+    - name: Remove the rendered NVMe MachineConfigPool
+      ansible.builtin.file:
+        path: "/tmp/{{ ocp_nvme_role }}-pool.yml"
+        state: absent
+
+- name: Apply the vfio MachineConfig
+  block:
+    - name: Render the vfio MachineConfig
+      ansible.builtin.template:
+        src: openshift-nvme-vfio.yml.j2
+        dest: "/tmp/{{ ocp_nvme_role }}-vfio.yml"
+        mode: "0600"
+
+    - name: Apply the vfio MachineConfig
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - apply
+          - -f
+          - "/tmp/{{ ocp_nvme_role }}-vfio.yml"
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      register: ocp_nvme_vfio_apply
+      changed_when: "'created' in ocp_nvme_vfio_apply.stdout or 'configured' in ocp_nvme_vfio_apply.stdout"
+  always:
+    - name: Remove the rendered vfio MachineConfig
+      ansible.builtin.file:
+        path: "/tmp/{{ ocp_nvme_role }}-vfio.yml"
+        state: absent
+
+- name: Apply the NVMe worker PerformanceProfile
+  block:
+    - name: Render the NVMe PerformanceProfile
+      ansible.builtin.template:
+        src: openshift-worker-performanceprofile.yml.j2
+        dest: "/tmp/{{ ocp_nvme_role }}-performanceprofile.yml"
+        mode: "0600"
+      vars:
+        ocp_profile_name: "{{ ocp_nvme_role }}"
+        ocp_profile_role: "{{ ocp_nvme_role }}"
+        ocp_profile_kernel_args: "{{ ocp_nvme_iommu_args }}"
+
+    - name: Apply the NVMe PerformanceProfile
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - apply
+          - -f
+          - "/tmp/{{ ocp_nvme_role }}-performanceprofile.yml"
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      register: ocp_nvme_profile_apply
+      changed_when: "'created' in ocp_nvme_profile_apply.stdout or 'configured' in ocp_nvme_profile_apply.stdout"
+  always:
+    - name: Remove the rendered NVMe PerformanceProfile
+      ansible.builtin.file:
+        path: "/tmp/{{ ocp_nvme_role }}-performanceprofile.yml"
+        state: absent
+
+- name: Read HyperConverged
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - get
+      - hyperconverged
+      - "{{ ocp_hco_name }}"
+      - -n
+      - "{{ ocp_hco_namespace }}"
+      - -o
+      - json
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_hco_raw
+  changed_when: false
+
+- name: Record the permitted PCI devices
+  ansible.builtin.set_fact:
+    ocp_hco_obj: "{{ ocp_hco_raw.stdout | from_json }}"
+
+- name: Merge the PM1725b into permittedHostDevices
+  ansible.builtin.set_fact:
+    ocp_hco_pci_devices: >-
+      {{ (ocp_hco_existing_pci
+          | rejectattr('pciDeviceSelector', 'equalto', ocp_nvme_pci_selector)
+          | list)
+         + [{'pciDeviceSelector': ocp_nvme_pci_selector,
+             'resourceName': ocp_nvme_resource_name}] }}
+  vars:
+    ocp_hco_existing_pci: >-
+      {{ (((ocp_hco_obj.spec.virtualization | default({})).permittedHostDevices | default({})).pciHostDevices | default([]))
+         if ocp_hco_obj.apiVersion == 'hco.kubevirt.io/v1'
+         else ((ocp_hco_obj.spec.permittedHostDevices | default({})).pciHostDevices | default([])) }}
+
+- name: Permit the PM1725b in HyperConverged
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - patch
+      - hyperconverged
+      - "{{ ocp_hco_name }}"
+      - -n
+      - "{{ ocp_hco_namespace }}"
+      - --type=merge
+      - -p
+      - "{{ ocp_hco_patch | to_json }}"
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  vars:
+    ocp_hco_patch: >-
+      {{ {'spec': {'virtualization': {'permittedHostDevices': {'pciHostDevices': ocp_hco_pci_devices}}}}
+         if ocp_hco_obj.apiVersion == 'hco.kubevirt.io/v1'
+         else {'spec': {'permittedHostDevices': {'pciHostDevices': ocp_hco_pci_devices}}} }}
+  register: ocp_hco_patch_result
+  changed_when: "'no change' not in (ocp_hco_patch_result.stdout | lower)"
+
+- name: Move the NVMe worker into its own pool
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - label
+      - node
+      - "{{ ocp_nvme_node }}"
+      - "node-role.kubernetes.io/{{ ocp_worker_role }}-"
+      - "node-role.kubernetes.io/{{ ocp_nvme_role }}="
+      - --overwrite
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_nvme_label
+  changed_when: "'not labeled' not in ocp_nvme_label.stdout"
+
+- name: Pin the guest to the NVMe worker
+  ansible.builtin.set_fact:
+    ocp_effective_node_selector:
+      kubernetes.io/hostname: "{{ ocp_nvme_node }}"
+
+- name: Wait until the NVMe worker has CPU manager and 1Gi hugepages
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ role_path }}/files/openshift_worker_nodes.sh"
+      - check-ready
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+    OCP_OC: "{{ ocp_oc_bin }}"
+    OCP_NODES: "{{ ocp_nvme_node }}"
+    OCP_HUGEPAGES_GIB: "{{ ocp_worker_hugepages | map(attribute='count') | map('int') | sum }}"
+    OCP_GUEST_GIB: "{{ (vm_memory_mib | int) // 1024 }}"
+    OCP_WORKER_ROLE: "{{ ocp_nvme_role }}"
+  register: ocp_nvme_pool_ready
+  changed_when: false
+  retries: "{{ [(ocp_worker_update_timeout | int // 30), 1] | max }}"
+  delay: 30
+  until: ocp_nvme_pool_ready.rc == 0
+
+- name: Wait until the NVMe worker advertises the passthrough device
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - get
+      - node
+      - "{{ ocp_nvme_node }}"
+      - -o
+      - json
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_nvme_ready
+  changed_when: false
+  retries: 40
+  delay: 15
+  until: >-
+    ((ocp_nvme_ready.stdout | from_json).status.allocatable[ocp_nvme_resource_name] | default('0') | int) >= 1
+
+- name: Show the NVMe passthrough target
+  ansible.builtin.debug:
+    msg: >-
+      {{ ocp_nvme_node }} will pass {{ ocp_nvme_pci_selector }} into the
+      guest as /dev/nvme0n1. Root disk stays on {{ ocp_storage_class }}.

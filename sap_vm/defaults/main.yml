@@ -353,6 +353,23 @@ ocp_namespace: sap-vm
 ocp_storage_class: ocs-storagecluster-ceph-rbd
 ocp_volume_mode: Block
 ocp_access_mode: ReadWriteOnce
+# ceph: root and HANA data are both RBD PVCs. /hana/data and /hana/log then
+# share one virtio disk, and every commit waits for three replicas.
+# nvme: pass the worker's Dell PM1725b through, same as KVM vm_nvme=true.
+# The guest sees /dev/nvme0n1. Set ocp_nvme_node to that worker's
+# kubernetes.io/hostname. Remove its Ceph OSD first; this play will not
+# delete an OSD, and it binds vfio only on that node.
+ocp_data_backend: ceph
+ocp_nvme_node: ""
+ocp_nvme_role: sap-vm-nvme
+ocp_nvme_pci_selector: "144D:A822"
+ocp_nvme_resource_name: devices.kubevirt.io/pm1725b
+ocp_nvme_iommu_args:
+  - intel_iommu=on
+  - iommu=pt
+ocp_hco_namespace: openshift-cnv
+ocp_hco_name: kubevirt-hyperconverged
+ocp_ceph_namespace: openshift-storage
 ocp_os_datasource: rhel10
 ocp_os_datasource_namespace: openshift-virtualization-os-images
 ocp_vcpus: 76
