@@ -74,9 +74,9 @@
       workers keep their disks.
   vars:
     ocp_node_osds: >-
-      {{ ((ocp_osd_pods.stdout | from_json).items | default([]))
-         | selectattr('spec.nodeName', 'equalto', ocp_nvme_node)
-         | list
+      {{ (((ocp_osd_pods.stdout | from_json)['items'] | default([]))
+          | selectattr('spec.nodeName', 'equalto', ocp_nvme_node)
+          | list)
          if ocp_osd_pods.rc == 0 else [] }}
 
 - name: Apply the NVMe MachineConfigPool
