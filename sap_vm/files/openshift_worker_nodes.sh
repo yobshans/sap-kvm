@@ -184,8 +184,12 @@ check_ready() {
 
 wait_profile() {
   : "${OCP_WORKER_ROLE:?Set OCP_WORKER_ROLE}"
-  local oc avail deg msg i rc
+  local oc avail deg msg i rc last
   oc=$(oc_bin)
+  # A just-fixed MachineConfig leaves Degraded=True until the render
+  # controller publishes the new config. Keep polling; fail only if it
+  # is still degraded when the wait ends.
+  last=1
   for i in $(seq 1 40); do
     avail=$("$oc" get performanceprofile "$OCP_WORKER_ROLE" -o jsonpath='{.status.conditions[?(@.type=="Available")].status}')
     deg=$("$oc" get performanceprofile "$OCP_WORKER_ROLE" -o jsonpath='{.status.conditions[?(@.type=="Degraded")].status}')
@@ -196,12 +200,13 @@ wait_profile() {
     profile_result "$avail" "$deg"
     rc=$?
     set -e
-    if (( rc == 0 || rc == 2 )); then
-      return "$rc"
+    last=$rc
+    if (( rc == 0 )); then
+      return 0
     fi
     sleep 15
   done
-  return 1
+  return "$last"
 }
 
 diagnose_pool() {
