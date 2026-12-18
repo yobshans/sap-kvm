@@ -31,18 +31,25 @@
   register: ocp_nvme_node_raw
   changed_when: false
 
-- name: Require the NVMe worker to be a prepared lab worker
+- name: Require the NVMe worker to be Ready on the lab network
   ansible.builtin.assert:
     that:
-      - not (ocp_prepare_workers | bool) or ocp_nvme_node in (ocp_prepare_node_names | default([]))
+      - ocp_nvme_node_ready | length > 0
       - (ocp_lab_schedule_hostnames | default([])) | length == 0 or ocp_nvme_node in ocp_lab_schedule_hostnames
       - (ocp_node_selector['kubernetes.io/hostname'] | default('')) | length == 0 or (ocp_node_selector['kubernetes.io/hostname'] | default('')) == ocp_nvme_node
     fail_msg: >-
-      {{ ocp_nvme_node }} must be a Ready worker
-      ({{ ocp_prepare_node_names | default([]) | join(', ') }}),
-      it must be one of the lab hosts
-      ({{ ocp_lab_schedule_hostnames | default([]) | join(', ') }}),
-      and it must match ocp_node_selector when that pins a hostname.
+      {{ ocp_nvme_node }} must be Ready. Lab hosts:
+      {{ ocp_lab_schedule_hostnames | default([]) | join(', ') }}.
+      It must match ocp_node_selector when that pins a hostname.
+      This worker uses the {{ ocp_nvme_role }} pool.
+      The shared pool currently lists
+      {{ ocp_prepare_node_names | default([]) | join(', ') }}.
+  vars:
+    ocp_nvme_node_ready: >-
+      {{ (ocp_nvme_node_raw.stdout | from_json).status.conditions | default([])
+         | selectattr('type', 'equalto', 'Ready')
+         | selectattr('status', 'equalto', 'True')
+         | list }}
 
 - name: List Ceph OSD pods
   ansible.builtin.command:
