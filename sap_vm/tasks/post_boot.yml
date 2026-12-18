@@ -66,6 +66,10 @@
     ansible_ssh_common_args: "{{ hostvars[inventory_hostname].guest_ssh_common_args }}"
     ansible_host_key_checking: false
 
+- name: Clear a leftover boot image on the passthrough NVMe
+  ansible.builtin.include_tasks: nvme_guest_wipe.yml
+  when: vm_nvme | bool
+
 - name: Give the guest its lab address and write the inventory
   ansible.builtin.include_tasks: openshift_lab_access.yml
   when:

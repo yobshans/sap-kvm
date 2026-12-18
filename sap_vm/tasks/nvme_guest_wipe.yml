@@ -1,0 +1,86 @@
+# The passed-through PM1725b can still carry the boot image that local
+# storage imported onto it: 1M, 200M, 1G, and a small root. HANA install
+# then refuses to create its data partition. A blank disk, and a disk that
+# already has the HANA layout, are left alone. The guest OS disk is not
+# this device.
+
+- name: Read the guest NVMe partition table
+  ansible.builtin.command:
+    argv:
+      - lsblk
+      - -b
+      - -P
+      - -o
+      - NAME,SIZE,TYPE,PKNAME,MOUNTPOINT
+      - "{{ vm_nvme_device }}"
+  delegate_to: "{{ vm_name }}_guest"
+  become: false
+  vars:
+    ansible_user: root
+    ansible_password: "{{ vm_root_password }}"
+    ansible_ssh_pass: "{{ vm_root_password }}"
+    ansible_python_interpreter: /usr/libexec/platform-python
+    ansible_ssh_common_args: "{{ hostvars[inventory_hostname].guest_ssh_common_args }}"
+    ansible_host_key_checking: false
+  register: nvme_guest_lsblk
+  changed_when: false
+
+- name: Decide whether that table is the leftover boot image
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ role_path }}/files/nvme_guest_wipe.sh"
+      - decide
+      - "{{ vm_nvme_device | basename }}"
+    stdin: "{{ nvme_guest_lsblk.stdout }}"
+  register: nvme_guest_wipe_decision
+  changed_when: nvme_guest_wipe_decision.stdout == 'wipe'
+
+- name: Remove the leftover boot-image table from the guest NVMe
+  when: nvme_guest_wipe_decision.stdout == 'wipe'
+  ansible.builtin.shell: |
+    set -euo pipefail
+    dev="{{ vm_nvme_device }}"
+    mapfile -t parts < <(lsblk -nrpo NAME,TYPE "$dev" | awk '$2 == "part" {print $1}')
+    for part in "${parts[@]}"; do
+      wipefs -af "$part"
+    done
+    wipefs -af "$dev"
+    partx -d "$dev" || true
+    udevadm settle || true
+  args:
+    executable: /bin/bash
+  delegate_to: "{{ vm_name }}_guest"
+  become: false
+  vars:
+    ansible_user: root
+    ansible_password: "{{ vm_root_password }}"
+    ansible_ssh_pass: "{{ vm_root_password }}"
+    ansible_python_interpreter: /usr/libexec/platform-python
+    ansible_ssh_common_args: "{{ hostvars[inventory_hostname].guest_ssh_common_args }}"
+    ansible_host_key_checking: false
+  register: nvme_guest_wipe
+  changed_when: true
+
+- name: Show the guest NVMe
+  ansible.builtin.command:
+    argv:
+      - lsblk
+      - "{{ vm_nvme_device }}"
+  delegate_to: "{{ vm_name }}_guest"
+  become: false
+  vars:
+    ansible_user: root
+    ansible_password: "{{ vm_root_password }}"
+    ansible_ssh_pass: "{{ vm_root_password }}"
+    ansible_python_interpreter: /usr/libexec/platform-python
+    ansible_ssh_common_args: "{{ hostvars[inventory_hostname].guest_ssh_common_args }}"
+    ansible_host_key_checking: false
+  register: nvme_guest_lsblk_after
+  changed_when: false
+
+- name: Report the guest NVMe
+  ansible.builtin.debug:
+    msg: >-
+      {{ nvme_guest_wipe_decision.stderr | trim }}
+      {{ nvme_guest_lsblk_after.stdout_lines | join(' | ') }}

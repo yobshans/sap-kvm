@@ -85,7 +85,10 @@ if the numbers do not multiply out, or if memory is not a whole number of
 - `ocp_data_backend=nvme` does not create that PVC. The guest gets the
   worker's NVMe controller (`144D:A822`, the Dell PM1725b) as a PCI
   device and sees `/dev/nvme0n1`, which is what
-  `install_sap_hana.yml` partitions. The root disk is a virtio volume on
+  `install_sap_hana.yml` partitions. After the guest boots, a leftover
+  boot-image table on that disk (1M, 200M, 1G, and a small root) is
+  removed. A disk that already has the HANA layout is left alone. The
+  root disk is a virtio volume on
   a free PERC disk on that same worker (`ocp_nvme_root_storage_class`).
   The image is imported from the container that produced the `rhel10`
   DataSource, with `pullMethod: node`, so CDI writes the guest image
