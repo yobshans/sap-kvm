@@ -28,3 +28,12 @@ spec:
               operator: In
               values:
                 - {{ ocp_nvme_node | to_json }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ vm_name }}-root-disk
+  namespace: {{ ocp_namespace }}
+data:
+  path: {{ ocp_root_disk_path }}
+  node: {{ ocp_nvme_node | to_json }}

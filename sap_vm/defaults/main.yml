@@ -364,6 +364,10 @@ ocp_access_mode: ReadWriteOnce
 ocp_data_backend: ceph
 ocp_nvme_root_storage_class: sap-vm-root
 ocp_nvme_root_min_bytes: 1000000000000
+# By-id path of the PERC disk that already holds this guest. Empty on the
+# first run, which takes the first free disk. Set it to reuse that disk
+# after the image has been written and the volume has been deleted.
+ocp_nvme_root_path: ""
 ocp_nvme_node: ""
 ocp_nvme_role: sap-vm-nvme
 ocp_nvme_pci_selector: "144D:A822"

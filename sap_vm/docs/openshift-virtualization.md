@@ -40,6 +40,7 @@ the lab KVM guest (2 sockets, 19 cores, 2 threads, 274 GiB, 2 NUMA nodes).
 | `ocp_data_disk_size` | `300Gi` | Blank data PVC when `ocp_data_backend=ceph` |
 | `ocp_storage_class` | `ocs-storagecluster-ceph-rbd` | Root PVC when `ocp_data_backend=ceph`, and the data PVC. With `nvme`, the root PVC uses `ocp_nvme_root_storage_class` on a free PERC disk |
 | `ocp_nvme_root_storage_class` | `sap-vm-root` | Static local volume for the root disk when `ocp_data_backend=nvme` |
+| `ocp_nvme_root_path` | empty | By-id path of the PERC disk that already has this guest. Empty uses the root PV, then the `<vm>-root-disk` ConfigMap, then the first free disk |
 | `ocp_volume_mode` | `Block` | Raw block volume, so `cache=none` and `io=native` are valid |
 | `ocp_os_datasource` | `rhel10` | OS image. Ceph clones this DataSource. The NVMe path imports the container image that produced it |
 | `ocp_os_datasource_namespace` | `openshift-virtualization-os-images` | DataSource namespace |
@@ -90,7 +91,10 @@ if the numbers do not multiply out, or if memory is not a whole number of
   DataSource, with `pullMethod: node`, so CDI writes the guest image
   onto that disk. It does not clone the DataSource volume: that volume
   is the whole NVMe, and a host-assisted copy writes its empty space as
-  zeros. The PM1725b remains the PCI device. Before the guest is created,
+  zeros. The next run reuses that PERC disk: the image is a filesystem,
+  so the disk is no longer empty, and deleting the PVC also deletes the
+  PV. The play records the by-id path before that delete. The PM1725b
+  remains the PCI device. Before the guest is created,
   the play disables every boot-source import other than `rhel10` and
   deletes those images so their NVMe disks are released.
 - Cloud-init is the same user-data as the KVM guest (root password, guest

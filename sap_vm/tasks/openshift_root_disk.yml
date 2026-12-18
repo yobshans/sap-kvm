@@ -93,6 +93,13 @@
          ~ '/' ~
          ((ocp_root_pv_raw.stdout | from_json).spec.claimRef.name | default('')) }}
 
+- name: Record the root disk to reuse
+  ansible.builtin.set_fact:
+    ocp_root_prefer: >-
+      {{ ocp_nvme_root_path | default('')
+         or ocp_root_existing_path | default('')
+         or ocp_root_keep_path | default('') }}
+
 - name: Inspect disks on the NVMe worker
   ansible.builtin.command:
     argv:
@@ -131,7 +138,7 @@
       - "{{ ocp_nvme_root_min_bytes }}"
     stdin: "{{ ocp_root_scan.stdout }}\n{{ ocp_root_scan.stderr }}"
   environment:
-    OCP_ROOT_PREFER: "{{ ocp_root_existing_path }}"
+    OCP_ROOT_PREFER: "{{ ocp_root_prefer | default('') }}"
   register: ocp_root_choice
   changed_when: false
 

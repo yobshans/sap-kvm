@@ -140,6 +140,59 @@
   ansible.builtin.include_tasks: openshift_nvme.yml
   when: ocp_data_backend == 'nvme'
 
+- name: Remember the root disk before the guest is deleted
+  when:
+    - destroy_existing_vm | bool
+    - ocp_data_backend == 'nvme'
+  block:
+    - name: Read the root PV before reclaim deletes it
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - get
+          - pv
+          - "{{ vm_name }}-root-disk"
+          - -o
+          - jsonpath={.spec.local.path}
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      register: ocp_root_pv_path_raw
+      failed_when: false
+      changed_when: false
+
+    - name: Keep the root PV path
+      when:
+        - ocp_root_pv_path_raw.rc == 0
+        - (ocp_root_pv_path_raw.stdout | default('') | trim) | length > 0
+      ansible.builtin.set_fact:
+        ocp_root_keep_path: "{{ ocp_root_pv_path_raw.stdout | trim }}"
+
+    - name: Read the remembered root disk
+      when: (ocp_root_keep_path | default('')) | length == 0
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - get
+          - configmap
+          - "{{ vm_name }}-root-disk"
+          - -n
+          - "{{ ocp_namespace }}"
+          - -o
+          - jsonpath={.data.path}
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      register: ocp_root_cm_path
+      failed_when: false
+      changed_when: false
+
+    - name: Keep the remembered root disk
+      when:
+        - (ocp_root_keep_path | default('')) | length == 0
+        - ocp_root_cm_path.rc | default(1) == 0
+        - (ocp_root_cm_path.stdout | default('') | trim) | length > 0
+      ansible.builtin.set_fact:
+        ocp_root_keep_path: "{{ ocp_root_cm_path.stdout | trim }}"
+
 - name: Delete the existing OpenShift VM
   ansible.builtin.command:
     argv:
