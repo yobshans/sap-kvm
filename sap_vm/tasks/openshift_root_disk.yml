@@ -218,10 +218,19 @@
 
 - name: Record the OS image size
   when: (ocp_root_registry_url | default('')) | length == 0
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ role_path }}/files/openshift_root_disk.sh"
+      - qty-bytes
+      - "{{ ocp_root_source_qty.stdout | trim }}"
+  register: ocp_root_source_bytes_raw
+  changed_when: false
+
+- name: Record the OS image size in bytes
+  when: (ocp_root_registry_url | default('')) | length == 0
   ansible.builtin.set_fact:
-    ocp_root_source_bytes: >-
-      {{ (ocp_root_source_qty.stdout | trim | regex_replace('(Gi|Ti)$', '') | int)
-         * (1099511627776 if (ocp_root_source_qty.stdout | trim is match('.*Ti$')) else 1073741824) }}
+    ocp_root_source_bytes: "{{ ocp_root_source_bytes_raw.stdout | trim }}"
 
 - name: Require the OS image to fit on the PERC disk
   when: (ocp_root_registry_url | default('')) | length == 0
@@ -230,8 +239,8 @@
       - (ocp_root_source_bytes | int) <= (ocp_root_disk_bytes | int)
     fail_msg: >-
       The {{ ocp_os_datasource }} image is {{ ocp_root_source_qty.stdout | trim }}
-      and {{ ocp_root_disk_path }} is smaller. The root disk cannot be
-      the PM1725b.
+      ({{ ocp_root_source_bytes }} bytes). {{ ocp_root_disk_path }} has
+      {{ ocp_root_disk_bytes }} bytes.
 
 - name: Grow the root request so it can hold the OS image
   when:

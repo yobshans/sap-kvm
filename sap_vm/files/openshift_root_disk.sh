@@ -16,6 +16,27 @@ field() {
   printf '%s' "${BASH_REMATCH[1]}"
 }
 
+# Kubernetes resource.Quantity. A bare integer is already bytes.
+# 32212254720 and 30Gi are the same size.
+qty_bytes() {
+  local q="${1// /}" n suffix
+  [[ "$q" =~ ^([0-9]+)([KMGTPE]i|[kMGTPE])?$ ]] || die "Cannot parse quantity ${1}"
+  n=${BASH_REMATCH[1]}
+  suffix=${BASH_REMATCH[2]}
+  case "$suffix" in
+    "") printf '%s\n' "$n" ;;
+    Ki) printf '%s\n' $((n * 1024)) ;;
+    Mi) printf '%s\n' $((n * 1024 * 1024)) ;;
+    Gi) printf '%s\n' $((n * 1024 * 1024 * 1024)) ;;
+    Ti) printf '%s\n' $((n * 1024 * 1024 * 1024 * 1024)) ;;
+    k) printf '%s\n' $((n * 1000)) ;;
+    M) printf '%s\n' $((n * 1000 * 1000)) ;;
+    G) printf '%s\n' $((n * 1000 * 1000 * 1000)) ;;
+    T) printf '%s\n' $((n * 1000 * 1000 * 1000 * 1000)) ;;
+    *) die "Cannot parse quantity ${1}" ;;
+  esac
+}
+
 device_busy() {
   local name="$1" child
   [[ -n "${mount[$name]:-}" || -n "${fstype[$name]:-}" ]] && return 0
@@ -152,11 +173,17 @@ EOF
   printf '%s\n' "$scan" | OCP_ROOT_PREFER= select_root 9000000000000 >/dev/null 2>&1 || none=$?
   [[ "$none" -ne 0 ]] || die "an oversized minimum must fail"
 
+  [[ "$(qty_bytes 32212254720)" == "32212254720" ]] || die "bare bytes were scaled"
+  [[ "$(qty_bytes 30Gi)" == "32212254720" ]] || die "30Gi was not 32212254720 bytes"
+  [[ "$(qty_bytes 300Gi)" == "$((300 * 1024 * 1024 * 1024))" ]] || die "300Gi was wrong"
+  [[ "$(qty_bytes 1Ti)" == "$((1024 * 1024 * 1024 * 1024))" ]] || die "1Ti was wrong"
+
   printf '%s\n' ok
 }
 
 case "${1:-}" in
   select) select_root "${2:-1000000000000}" ;;
+  qty-bytes) qty_bytes "${2:-}" ;;
   --self-check) self_check ;;
-  *) die "usage: openshift_root_disk.sh select <min-bytes> | --self-check" ;;
+  *) die "usage: openshift_root_disk.sh select <min-bytes> | qty-bytes <quantity> | --self-check" ;;
 esac
