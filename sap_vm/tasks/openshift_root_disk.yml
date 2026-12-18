@@ -103,10 +103,11 @@
       - /host
       - bash
       - -c
+      # Quote the markers. A bare # starts a bash comment, so echo ###LSBLK prints nothing.
       - |
-        echo ###LSBLK
+        echo '###LSBLK'
         lsblk -b -P -o NAME,SIZE,TYPE,TRAN,MOUNTPOINT,FSTYPE,PKNAME
-        echo ###BYID
+        echo '###BYID'
         shopt -s nullglob
         for link in /dev/disk/by-id/*; do
           [ -L "$link" ] || continue
