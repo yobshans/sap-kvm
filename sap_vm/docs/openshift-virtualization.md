@@ -36,7 +36,7 @@ the lab KVM guest (2 sockets, 19 cores, 2 threads, 274 GiB, 2 NUMA nodes).
 | `ocp_numa_memory_mib` / `vm_numa_memory_mib` | `140288` | MiB per NUMA node. nodes × this must equal memory |
 | `ocp_root_disk_size` | `300Gi` | Root PVC. A non-auto `vm_disk_size` overrides it (`300G` is accepted and stored as `300Gi`) |
 | `ocp_data_backend` | `ceph` | `ceph` keeps the blank data PVC. `nvme` passes the worker PM1725b through instead |
-| `ocp_nvme_node` | empty | Required for `nvme`. `kubernetes.io/hostname` of the one worker that gives up its NVMe |
+| `ocp_nvme_node` | empty | Worker that gives up its NVMe. Empty picks a Ready worker with no running VM. A later run reuses the recorded root disk or the `sap-vm-nvme` node |
 | `ocp_data_disk_size` | `300Gi` | Blank data PVC when `ocp_data_backend=ceph` |
 | `ocp_storage_class` | `ocs-storagecluster-ceph-rbd` | Root PVC when `ocp_data_backend=ceph`, and the data PVC. With `nvme`, the root PVC uses `ocp_nvme_root_storage_class` on a free PERC disk |
 | `ocp_nvme_root_storage_class` | `sap-vm-root` | Static local volume for the root disk when `ocp_data_backend=nvme` |
@@ -170,12 +170,16 @@ ansible-playbook -vv create_sap_vm.yml -i localhost, \
   -e vm_cores_per_socket=17 \
   -e vm_threads_per_core=2 \
   -e ocp_data_backend=nvme \
-  -e ocp_nvme_node=<worker kubernetes.io/hostname> \
   -e destroy_existing_vm=true
 ```
 
-Before that run, remove the Ceph OSD that uses the PM1725b on
-`ocp_nvme_node`. The play stops if a `rook-ceph-osd` pod is still
+Leave `ocp_nvme_node` unset. The first run picks the first Ready worker
+that has no running virtual machine and no Ceph OSD. A later run stays
+on the worker that already has the root disk or the `sap-vm-nvme` role.
+Set `ocp_nvme_node` only to force a hostname.
+
+Before that run, remove the Ceph OSD that uses the PM1725b on the worker
+the play selects. The play stops if a `rook-ceph-osd` pod is still
 scheduled there. It does not delete OSDs, and it does not touch the
 disks on the other workers.
 

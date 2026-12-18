@@ -37,7 +37,6 @@
       - (ocp_root_storage_request | string) is match('^[0-9]+(Gi|Ti)$')
       - (ocp_data_storage_request | string) is match('^[0-9]+(Gi|Ti)$')
       - ocp_data_backend in ['ceph', 'nvme']
-      - ocp_data_backend != 'nvme' or (ocp_nvme_node | length > 0)
     fail_msg: >-
       OpenShift Virtualization does not size the guest from the hypervisor.
       Leave vm_vcpus, vm_sockets, vm_cores_per_socket, vm_threads_per_core,
@@ -46,7 +45,7 @@
       of them to a number. vCPUs must equal sockets x cores x threads.
       Memory must equal vm_numa_nodes x vm_numa_memory_mib and be a multiple
       of 1024 MiB (1Gi hugepages). Disk sizes must look like 300Gi or 1Ti.
-      ocp_data_backend is ceph or nvme. nvme also needs ocp_nvme_node.
+      ocp_data_backend is ceph or nvme.
 
 - name: Show the OpenShift guest size
   ansible.builtin.debug:
@@ -57,7 +56,7 @@
       - "memory: {{ vm_memory_mib }} MiB ({{ (vm_memory_mib | int) // 1024 }}Gi, {{ vm_numa_nodes }} NUMA nodes x {{ vm_numa_memory_mib }} MiB)"
       - >-
         disks: root {{ ocp_root_storage_request }} on {{ ocp_nvme_root_storage_class if ocp_data_backend == 'nvme' else ocp_storage_class }},
-        data {{ ocp_nvme_pci_selector ~ ' on ' ~ ocp_nvme_node
+        data {{ ocp_nvme_pci_selector ~ ' on ' ~ (ocp_nvme_node if (ocp_nvme_node | length > 0) else 'a worker with no running VM')
         if ocp_data_backend == 'nvme'
         else ocp_data_storage_request ~ ' on ' ~ ocp_storage_class }}
       - "image: DataSource {{ ocp_os_datasource_namespace }}/{{ ocp_os_datasource }}"
@@ -127,6 +126,36 @@
       before creating the guest. This play installs NMState itself when
       the lab network is enabled.
   when: ocp_kubevirt_crd.rc != 0
+
+- name: Choose the NVMe worker
+  when:
+    - ocp_data_backend == 'nvme'
+    - (ocp_nvme_node | default('')) | length == 0
+  block:
+    - name: Select a Ready worker with no running VM
+      ansible.builtin.command:
+        argv:
+          - python3
+          - "{{ role_path }}/files/openshift_nvme_node.py"
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+        OCP_OC: "{{ ocp_oc_bin }}"
+        OCP_NAMESPACE: "{{ ocp_namespace }}"
+        OCP_VM_NAME: "{{ vm_name }}"
+        OCP_NVME_ROLE: "{{ ocp_nvme_role }}"
+        OCP_CEPH_NAMESPACE: "{{ ocp_ceph_namespace }}"
+        OCP_NODE_PIN: "{{ ocp_node_selector['kubernetes.io/hostname'] | default('') }}"
+      register: ocp_nvme_choice
+      changed_when: false
+
+    - name: Record the NVMe worker
+      ansible.builtin.set_fact:
+        ocp_nvme_node: "{{ (ocp_nvme_choice.stdout | from_json).node }}"
+        ocp_nvme_node_reason: "{{ (ocp_nvme_choice.stdout | from_json).reason }}"
+
+    - name: Show the NVMe worker
+      ansible.builtin.debug:
+        msg: "NVMe worker is {{ ocp_nvme_node }} ({{ ocp_nvme_node_reason }})."
 
 - name: Prepare worker nodes for the guest
   ansible.builtin.include_tasks: openshift_worker_prep.yml
