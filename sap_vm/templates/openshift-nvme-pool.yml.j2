@@ -5,11 +5,14 @@ metadata:
   labels:
     machineconfiguration.openshift.io/role: {{ ocp_nvme_role }}
 spec:
+  # worker MachineConfigs only, plus this pool's own role. The
+  # sap-vm-worker role carries the other PerformanceProfile. Selecting
+  # it here merges two profiles and the pool never renders a config.
   machineConfigSelector:
     matchExpressions:
       - key: machineconfiguration.openshift.io/role
         operator: In
-        values: [worker, {{ ocp_worker_role }}, {{ ocp_nvme_role }}]
+        values: [worker, {{ ocp_nvme_role }}]
   nodeSelector:
     matchLabels:
       node-role.kubernetes.io/{{ ocp_nvme_role }}: ""

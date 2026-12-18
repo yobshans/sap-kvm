@@ -215,7 +215,7 @@
   register: ocp_hco_patch_result
   changed_when: "'no change' not in (ocp_hco_patch_result.stdout | lower)"
 
-- name: Move the NVMe worker into its own pool
+- name: Move the NVMe worker off the shared pool
   ansible.builtin.command:
     argv:
       - "{{ ocp_oc_bin }}"
@@ -229,11 +229,84 @@
     KUBECONFIG: "{{ ocp_kubeconfig }}"
   register: ocp_nvme_label
   changed_when: "'not labeled' not in ocp_nvme_label.stdout"
+  when: ('node-role.kubernetes.io/' ~ ocp_worker_role) in (ocp_nvme_node_raw.stdout | from_json).metadata.labels
+
+- name: Label the NVMe node for its own pool
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - label
+      - node
+      - "{{ ocp_nvme_node }}"
+      - "node-role.kubernetes.io/{{ ocp_nvme_role }}="
+      - --overwrite
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_nvme_label_only
+  changed_when: "'not labeled' not in ocp_nvme_label_only.stdout"
+  when: ('node-role.kubernetes.io/' ~ ocp_worker_role) not in (ocp_nvme_node_raw.stdout | from_json).metadata.labels
 
 - name: Pin the guest to the NVMe worker
   ansible.builtin.set_fact:
     ocp_effective_node_selector:
       kubernetes.io/hostname: "{{ ocp_nvme_node }}"
+
+- name: Wait until the NVMe pool can configure the worker
+  block:
+    - name: Wait until the NVMe PerformanceProfile is available
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ role_path }}/files/openshift_worker_nodes.sh"
+          - wait-profile
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+        OCP_OC: "{{ ocp_oc_bin }}"
+        OCP_WORKER_ROLE: "{{ ocp_nvme_role }}"
+      register: ocp_nvme_profile_ready
+      changed_when: false
+
+    - name: Wait until the NVMe pool owns the worker
+      ansible.builtin.command:
+        argv:
+          - "{{ ocp_oc_bin }}"
+          - get
+          - mcp
+          - "{{ ocp_nvme_role }}"
+          - -o
+          - jsonpath={.status.machineCount}
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+      register: ocp_nvme_pool_count
+      changed_when: false
+      retries: 40
+      delay: 15
+      until: (ocp_nvme_pool_count.stdout | default('0', true) | int) >= 1
+  rescue:
+    - name: Read the NVMe pool and node roles
+      ansible.builtin.command:
+        argv:
+          - bash
+          - "{{ role_path }}/files/openshift_worker_nodes.sh"
+          - diagnose-pool
+      environment:
+        KUBECONFIG: "{{ ocp_kubeconfig }}"
+        OCP_OC: "{{ ocp_oc_bin }}"
+        OCP_NODES: "{{ ocp_nvme_node }}"
+        OCP_WORKER_ROLE: "{{ ocp_nvme_role }}"
+      register: ocp_nvme_pool_diag
+      changed_when: false
+      failed_when: false
+
+    - name: Fail when the NVMe pool has no rendered config
+      ansible.builtin.fail:
+        msg: >-
+          {{ ocp_nvme_role }} did not take {{ ocp_nvme_node }}.
+          CPU manager and hugepages are applied only after this pool
+          renders a config and the node is its only custom role.
+          {{ ocp_nvme_profile_ready.stdout | default('') }}
+          {{ ocp_nvme_pool_diag.stdout }}
+          {{ ocp_nvme_pool_diag.stderr }}
 
 - name: Wait until the NVMe worker has CPU manager and 1Gi hugepages
   ansible.builtin.command:

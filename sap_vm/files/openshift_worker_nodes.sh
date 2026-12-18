@@ -90,7 +90,27 @@ self_check() {
   [[ "$(to_gib 280Gi)" == "280" ]] || die "hugegib"
   [[ "$(to_gib 293601280Ki)" == "280" ]] || die "hugekib"
   [[ "$(to_gib "")" == "0" ]] || die "empty huge"
+  set +e
+  profile_result True False
+  [[ "$?" == 0 ]] || die "available profile"
+  profile_result False True
+  [[ "$?" == 2 ]] || die "degraded profile"
+  profile_result "" ""
+  [[ "$?" == 1 ]] || die "pending profile"
+  set -e
   printf 'ok\n'
+}
+
+# 0: MachineConfig can be created. 2: the profile failed. 1: still reconciling.
+profile_result() {
+  local avail="$1" deg="$2"
+  if [[ "$deg" == "True" ]]; then
+    return 2
+  fi
+  if [[ "$avail" == "True" ]]; then
+    return 0
+  fi
+  return 1
 }
 
 oc_bin() {
@@ -147,6 +167,8 @@ check_ready() {
     need=$OCP_GUEST_GIB
   fi
   "$oc" get mcp "$OCP_WORKER_ROLE" --no-headers
+  "$oc" get mcp "$OCP_WORKER_ROLE" -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.message}{"\n"}{end}'
+  printf '\n'
   for node in $OCP_NODES; do
     line=$("$oc" get node "$node" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}{"|"}{.metadata.labels.kubevirt\.io/cpumanager}{"|"}{.status.allocatable.hugepages-1Gi}')
     IFS='|' read -r ready cpu hp <<<"$line"
@@ -160,9 +182,45 @@ check_ready() {
   exit "$fail"
 }
 
+wait_profile() {
+  : "${OCP_WORKER_ROLE:?Set OCP_WORKER_ROLE}"
+  local oc avail deg msg i rc
+  oc=$(oc_bin)
+  for i in $(seq 1 40); do
+    avail=$("$oc" get performanceprofile "$OCP_WORKER_ROLE" -o jsonpath='{.status.conditions[?(@.type=="Available")].status}')
+    deg=$("$oc" get performanceprofile "$OCP_WORKER_ROLE" -o jsonpath='{.status.conditions[?(@.type=="Degraded")].status}')
+    msg=$("$oc" get performanceprofile "$OCP_WORKER_ROLE" -o jsonpath='{.status.conditions[?(@.type=="Degraded")].message}')
+    printf 'performanceprofile %s available=%s degraded=%s %s\n' \
+      "$OCP_WORKER_ROLE" "${avail:-missing}" "${deg:-missing}" "$msg"
+    set +e
+    profile_result "$avail" "$deg"
+    rc=$?
+    set -e
+    if (( rc == 0 || rc == 2 )); then
+      return "$rc"
+    fi
+    sleep 15
+  done
+  return 1
+}
+
+diagnose_pool() {
+  : "${OCP_WORKER_ROLE:?Set OCP_WORKER_ROLE}"
+  : "${OCP_NODES:?Set OCP_NODES}"
+  local oc node roles
+  oc=$(oc_bin)
+  "$oc" describe mcp "$OCP_WORKER_ROLE" || true
+  for node in $OCP_NODES; do
+    roles=$("$oc" get node "$node" -o jsonpath='{range $k,$v := .metadata.labels}{$k}={$v}{"\n"}{end}' | grep node-role || true)
+    printf '%s roles:\n%s\n' "$node" "$roles"
+  done
+}
+
 case "${1:-}" in
   --self-check) self_check ;;
   check-shape) check_shape ;;
   check-ready) check_ready ;;
-  *) die "usage: openshift_worker_nodes.sh --self-check|check-shape|check-ready" ;;
+  wait-profile) wait_profile ;;
+  diagnose-pool) diagnose_pool ;;
+  *) die "usage: openshift_worker_nodes.sh --self-check|check-shape|check-ready|wait-profile|diagnose-pool" ;;
 esac
