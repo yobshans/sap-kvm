@@ -1,10 +1,19 @@
 {%- set ns = namespace(found=[]) -%}
 {%- for item in (ocp_all_pvs.stdout | from_json)['items'] | default([]) -%}
-{%- set path = item.spec.local.path | default(item.spec.hostPath.path | default('')) -%}
+{%- set path = '' -%}
+{%- if item.spec.local is defined and item.spec.local.path is defined -%}
+{%- set path = item.spec.local.path -%}
+{%- elif item.spec.hostPath is defined and item.spec.hostPath.path is defined -%}
+{%- set path = item.spec.hostPath.path -%}
+{%- endif -%}
 {%- set hit = namespace(on_node=false) -%}
-{%- for term in item.spec.nodeAffinity.required.nodeSelectorTerms | default([]) -%}
-{%- for expr in term.matchExpressions | default([]) -%}
-{%- if expr.key | default('') == 'kubernetes.io/hostname' and (ocp_nvme_node in (expr.values | default([]))) -%}
+{%- set terms = [] -%}
+{%- if item.spec.nodeAffinity is defined and item.spec.nodeAffinity.required is defined -%}
+{%- set terms = item.spec.nodeAffinity.required['nodeSelectorTerms'] | default([]) -%}
+{%- endif -%}
+{%- for term in terms -%}
+{%- for expr in term['matchExpressions'] | default([]) -%}
+{%- if (expr['key'] | default('')) == 'kubernetes.io/hostname' and (ocp_nvme_node in (expr['values'] | default([]))) -%}
 {%- set hit.on_node = true -%}
 {%- endif -%}
 {%- endfor -%}
