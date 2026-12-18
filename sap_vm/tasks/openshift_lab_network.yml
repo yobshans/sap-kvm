@@ -20,6 +20,7 @@
     OCP_LAB_IP_END: "{{ ocp_lab_ip_end }}"
     OCP_NAMESPACE: "{{ ocp_namespace }}"
     OCP_VM_NAME: "{{ vm_name }}"
+    OCP_NVME_NODE: "{{ ocp_nvme_node if ocp_data_backend == 'nvme' else '' }}"
   register: ocp_lab_discover_raw
   changed_when: false
 

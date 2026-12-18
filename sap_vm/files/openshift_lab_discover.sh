@@ -184,6 +184,15 @@ self_check() {
   [[ "$mac" == "$(mac_for sap-kvm-vm)" ]] || die "mac is not stable"
   [[ "$(nncp_name f19-h13-000-r640)" == "sap-kvm-lab-f19-h13-000-r640" ]] || die "bad policy name"
 
+  OCP_NVME_NODE=""
+  keep_lab_worker 1 1 node-a node-a || die "a sap-vm-worker should be kept"
+  keep_lab_worker 1 0 node-b node-b && die "an unlabeled worker should be dropped"
+  keep_lab_worker 0 0 node-b node-b || die "every lab worker is kept when none are labeled"
+  OCP_NVME_NODE=f19-h13-000-r640
+  keep_lab_worker 1 0 f19-h13-000-r640 f19-h13-000-r640 || die "the NVMe worker should be kept"
+  keep_lab_worker 1 0 other other && die "only the named NVMe worker is added"
+  OCP_NVME_NODE=""
+
   local out err
   out=$(classify_lab 198.19.28.0/24 worker-a <<<$'br-ex|ovs-bridge|198.19.28.10/24|ens3f0\nens3f0|ethernet||\novn-k8s-mp0|ethernet|10.128.0.1/23|\n')
   [[ "$out" == "localnet br-ex 24" ]] || die "direct bridge classified as: ${out}"
@@ -254,6 +263,19 @@ oc_template() {
   fi
   rm -f "$err_file"
   printf '%s' "$out"
+}
+
+# sap_any is 1 when any lab worker already has sap-vm-worker.
+# Those runs schedule only on that role, except the NVMe worker: worker
+# prep leaves ocp_nvme_node unlabeled, and the passthrough tasks then
+# move it to sap-vm-nvme. It still has the lab address, and the guest is
+# pinned there.
+keep_lab_worker() {
+  local sap_any="$1" sap="$2" name="$3" hostname="$4"
+  if (( sap_any == 0 || sap == 1 )); then
+    return 0
+  fi
+  [[ -n "${OCP_NVME_NODE:-}" && ( "$name" == "$OCP_NVME_NODE" || "$hostname" == "$OCP_NVME_NODE" ) ]]
 }
 
 gateway_of() {
@@ -338,9 +360,7 @@ main() {
   local -a selected=()
   for entry in "${lab_nodes[@]}"; do
     IFS='|' read -r name hostname sap ip <<<"$entry"
-    if (( sap_any == 1 && sap != 1 )); then
-      continue
-    fi
+    keep_lab_worker "$sap_any" "$sap" "$name" "$hostname" || continue
     selected+=("$entry")
   done
   (( ${#selected[@]} > 0 )) || die "No worker labeled node-role.kubernetes.io/sap-vm-worker has an address in ${OCP_LAB_CIDR}"

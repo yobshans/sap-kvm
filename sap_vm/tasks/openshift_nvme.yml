@@ -39,9 +39,10 @@
       - (ocp_node_selector['kubernetes.io/hostname'] | default('')) | length == 0 or (ocp_node_selector['kubernetes.io/hostname'] | default('')) == ocp_nvme_node
     fail_msg: >-
       {{ ocp_nvme_node }} must be a Ready worker
-      {{ ocp_prepare_node_names | default([]) | join(', ') }},
-      it must be one of the lab hosts the guest can schedule on, and it
-      must match ocp_node_selector when that pins a hostname.
+      ({{ ocp_prepare_node_names | default([]) | join(', ') }}),
+      it must be one of the lab hosts
+      ({{ ocp_lab_schedule_hostnames | default([]) | join(', ') }}),
+      and it must match ocp_node_selector when that pins a hostname.
 
 - name: List Ceph OSD pods
   ansible.builtin.command:
