@@ -70,7 +70,10 @@ if the numbers do not multiply out, or if memory is not a whole number of
 
 - CPU model `host-passthrough`, features `rdtscp`, `invtsc`, and `x2apic`
   required, `dedicatedCpuPlacement`, NUMA `guestMappingPassthrough`.
-  Dedicated CPU plus 1 GiB hugepages makes KubeVirt preallocate memory
+  `maxSockets` stays equal to `vm_sockets`. The default hotplug ratio
+  would raise the topology past 255 vCPUs, and libvirt then adds an
+  Intel IOMMU that QEMU will not use for the PM1725b. Dedicated CPU plus
+  1 GiB hugepages makes KubeVirt preallocate memory
   (`allocation mode='immediate'`).
 - Memory balloon off. Each virtio disk is `cache=none`, `io=native`, with
   its own IO thread.

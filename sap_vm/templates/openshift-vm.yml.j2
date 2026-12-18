@@ -92,6 +92,10 @@ spec:
           cores: {{ vm_cores_per_socket | int }}
           sockets: {{ vm_sockets | int }}
           threads: {{ vm_threads_per_core | int }}
+          # The cluster hotplug ratio would turn these sockets into four
+          # times as many. Past 255 vCPUs libvirt adds an Intel IOMMU
+          # without caching-mode, and QEMU then refuses the PM1725b.
+          maxSockets: {{ vm_sockets | int }}
           model: host-passthrough
           dedicatedCpuPlacement: true
           isolateEmulatorThread: {{ ocp_isolate_emulator_thread | bool | ternary('true', 'false') }}
