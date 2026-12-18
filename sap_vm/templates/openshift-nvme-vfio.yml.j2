@@ -1,20 +1,8 @@
-apiVersion: machineconfiguration.openshift.io/v1
-kind: MachineConfig
-metadata:
-  name: 99-{{ ocp_nvme_role }}-vfio
-  labels:
-    machineconfiguration.openshift.io/role: {{ ocp_nvme_role }}
-spec:
-  config:
-    ignition:
-      version: 3.2.0
-    storage:
-      files:
-{%- set vfio_vendor = ocp_nvme_pci_selector.split(':')[0] | lower %}
-{%- set vfio_device = ocp_nvme_pci_selector.split(':')[1] | lower %}
-{%- set vfio_modprobe = 'options vfio-pci ids=' ~ (ocp_nvme_pci_selector | lower) ~ '\n' %}
-{%- set vfio_modules = 'vfio-pci\nvfio\nvfio_iommu_type1\n' %}
-{%- set vfio_script -%}
+{% set vfio_vendor = ocp_nvme_pci_selector.split(':')[0] | lower %}
+{% set vfio_device = ocp_nvme_pci_selector.split(':')[1] | lower %}
+{% set vfio_modprobe = 'options vfio-pci ids=' ~ (ocp_nvme_pci_selector | lower) ~ '\n' %}
+{% set vfio_modules = 'vfio-pci\nvfio\nvfio_iommu_type1\n' %}
+{% set vfio_script %}
 #!/bin/bash
 set -euo pipefail
 modprobe vfio-pci
@@ -33,6 +21,18 @@ for dev in /sys/bus/pci/devices/*; do
   echo "$bdf" > /sys/bus/pci/drivers/vfio-pci/bind
 done
 {% endset %}
+apiVersion: machineconfiguration.openshift.io/v1
+kind: MachineConfig
+metadata:
+  name: 99-{{ ocp_nvme_role }}-vfio
+  labels:
+    machineconfiguration.openshift.io/role: {{ ocp_nvme_role }}
+spec:
+  config:
+    ignition:
+      version: 3.2.0
+    storage:
+      files:
         - path: /etc/modprobe.d/vfio-pci.conf
           mode: 420
           overwrite: true
