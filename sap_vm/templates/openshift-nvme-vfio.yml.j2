@@ -10,39 +10,44 @@ spec:
       version: 3.2.0
     storage:
       files:
+{%- set vfio_vendor = ocp_nvme_pci_selector.split(':')[0] | lower %}
+{%- set vfio_device = ocp_nvme_pci_selector.split(':')[1] | lower %}
+{%- set vfio_modprobe = 'options vfio-pci ids=' ~ (ocp_nvme_pci_selector | lower) ~ '\n' %}
+{%- set vfio_modules = 'vfio-pci\nvfio\nvfio_iommu_type1\n' %}
+{%- set vfio_script -%}
+#!/bin/bash
+set -euo pipefail
+modprobe vfio-pci
+want_vendor="0x{{ vfio_vendor }}"
+want_device="0x{{ vfio_device }}"
+shopt -s nullglob
+for dev in /sys/bus/pci/devices/*; do
+  vendor=$(tr -d '[:space:]' < "$dev/vendor")
+  device=$(tr -d '[:space:]' < "$dev/device")
+  [[ "$vendor" == "$want_vendor" && "$device" == "$want_device" ]] || continue
+  bdf=$(basename "$dev")
+  if [[ -e "$dev/driver/unbind" ]]; then
+    echo "$bdf" > "$dev/driver/unbind" || true
+  fi
+  echo vfio-pci > "$dev/driver_override"
+  echo "$bdf" > /sys/bus/pci/drivers/vfio-pci/bind
+done
+{% endset %}
         - path: /etc/modprobe.d/vfio-pci.conf
           mode: 420
+          overwrite: true
           contents:
-            inline: |
-              options vfio-pci ids={{ ocp_nvme_pci_selector | lower }}
+            source: "data:text/plain;charset=utf-8;base64,{{ vfio_modprobe | b64encode }}"
         - path: /etc/modules-load.d/vfio-pci.conf
           mode: 420
+          overwrite: true
           contents:
-            inline: |
-              vfio-pci
-              vfio
-              vfio_iommu_type1
+            source: "data:text/plain;charset=utf-8;base64,{{ vfio_modules | b64encode }}"
         - path: /usr/local/bin/sap-nvme-vfio
           mode: 493
+          overwrite: true
           contents:
-            inline: |
-              #!/bin/bash
-              set -euo pipefail
-              modprobe vfio-pci
-              want_vendor="0x{{ ocp_nvme_pci_selector.split(':')[0] | lower }}"
-              want_device="0x{{ ocp_nvme_pci_selector.split(':')[1] | lower }}"
-              shopt -s nullglob
-              for dev in /sys/bus/pci/devices/*; do
-                vendor=$(tr -d '[:space:]' < "$dev/vendor")
-                device=$(tr -d '[:space:]' < "$dev/device")
-                [[ "$vendor" == "$want_vendor" && "$device" == "$want_device" ]] || continue
-                bdf=$(basename "$dev")
-                if [[ -e "$dev/driver/unbind" ]]; then
-                  echo "$bdf" > "$dev/driver/unbind" || true
-                fi
-                echo vfio-pci > "$dev/driver_override"
-                echo "$bdf" > /sys/bus/pci/drivers/vfio-pci/bind
-              done
+            source: "data:text/plain;charset=utf-8;base64,{{ vfio_script | b64encode }}"
     systemd:
       units:
         - name: sap-nvme-vfio.service

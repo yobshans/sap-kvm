@@ -211,7 +211,7 @@ diagnose_pool() {
   oc=$(oc_bin)
   "$oc" describe mcp "$OCP_WORKER_ROLE" || true
   for node in $OCP_NODES; do
-    roles=$("$oc" get node "$node" -o jsonpath='{range $k,$v := .metadata.labels}{$k}={$v}{"\n"}{end}' | grep node-role || true)
+    roles=$("$oc" get node "$node" -o go-template='{{range $k, $v := .metadata.labels}}{{$k}}={{$v}}{{"\n"}}{{end}}' | grep '^node-role\.' || true)
     printf '%s roles:\n%s\n' "$node" "$roles"
   done
 }
