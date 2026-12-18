@@ -41,7 +41,7 @@ the lab KVM guest (2 sockets, 19 cores, 2 threads, 274 GiB, 2 NUMA nodes).
 | `ocp_storage_class` | `ocs-storagecluster-ceph-rbd` | Root PVC when `ocp_data_backend=ceph`, and the data PVC. With `nvme`, the root PVC uses `ocp_nvme_root_storage_class` on a free PERC disk |
 | `ocp_nvme_root_storage_class` | `sap-vm-root` | Static local volume for the root disk when `ocp_data_backend=nvme` |
 | `ocp_volume_mode` | `Block` | Raw block volume, so `cache=none` and `io=native` are valid |
-| `ocp_os_datasource` | `rhel10` | CDI DataSource for the root disk |
+| `ocp_os_datasource` | `rhel10` | OS image. Ceph clones this DataSource. The NVMe path imports the container image that produced it |
 | `ocp_os_datasource_namespace` | `openshift-virtualization-os-images` | DataSource namespace |
 | `ocp_kubeconfig` | `/root/cloud28-mno/kubeconfig` | Passed to `oc` as `KUBECONFIG` |
 | `ocp_namespace` | `sap-vm` | Namespace created if missing |
@@ -74,18 +74,22 @@ if the numbers do not multiply out, or if memory is not a whole number of
   (`allocation mode='immediate'`).
 - Memory balloon off. Each virtio disk is `cache=none`, `io=native`, with
   its own IO thread.
-- Root disk is a clone of the `rhel10` DataSource on `ocp_storage_class`.
-  With `ocp_data_backend=ceph` (the default) the HANA disk is an empty PVC
-  on that same class. `/hana/data` and `/hana/log` then share one virtio
-  disk, and each write waits for the Ceph replicas.
+- With `ocp_data_backend=ceph` (the default) the root disk is a clone of
+  the `rhel10` DataSource on `ocp_storage_class`, and the HANA disk is an
+  empty PVC on that same class. `/hana/data` and `/hana/log` then share
+  one virtio disk, and each write waits for the Ceph replicas.
 - `ocp_data_backend=nvme` does not create that PVC. The guest gets the
   worker's NVMe controller (`144D:A822`, the Dell PM1725b) as a PCI
   device and sees `/dev/nvme0n1`, which is what
   `install_sap_hana.yml` partitions. The root disk is a virtio volume on
   a free PERC disk on that same worker (`ocp_nvme_root_storage_class`).
-  The PM1725b remains the PCI device. Before the guest is created, the
-  play disables every boot-source import other than `rhel10` and deletes
-  those images so their NVMe disks are released.
+  The image is imported from the container that produced the `rhel10`
+  DataSource, with `pullMethod: node`, so CDI writes the guest image
+  onto that disk. It does not clone the DataSource volume: that volume
+  is the whole NVMe, and a host-assisted copy writes its empty space as
+  zeros. The PM1725b remains the PCI device. Before the guest is created,
+  the play disables every boot-source import other than `rhel10` and
+  deletes those images so their NVMe disks are released.
 - Cloud-init is the same user-data as the KVM guest (root password, guest
   repos from `guest_image_compose_url`, latency cmdline). The password is
   stored in a Secret in `ocp_namespace`.

@@ -151,6 +151,7 @@
       - --wait=true
       - "vm/{{ vm_name }}"
       - "dv/{{ vm_name }}-root"
+      - "pvc/{{ vm_name }}-root"
       - "dv/{{ vm_name }}-data"
       - "svc/{{ vm_name }}-ssh"
       - "secret/{{ vm_name }}-cloudinit"
