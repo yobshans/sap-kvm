@@ -356,4 +356,5 @@
   ansible.builtin.debug:
     msg: >-
       {{ ocp_nvme_node }} will pass {{ ocp_nvme_pci_selector }} into the
-      guest as /dev/nvme0n1. Root disk stays on {{ ocp_storage_class }}.
+      guest as /dev/nvme0n1. The root disk is a free PERC disk on that
+      worker, not this NVMe.

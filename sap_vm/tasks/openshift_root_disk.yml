@@ -1,0 +1,342 @@
+# The PM1725b is the HANA device. The root image goes on a free PERC
+# disk on the same worker, as a static local volume. localstorage-disk-sc
+# is the NVMe disks, and those are already the boot-source images.
+
+- name: List persistent volumes
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - get
+      - pv
+      - -o
+      - json
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_all_pvs
+  changed_when: false
+
+- name: Record NVMe volumes on the passthrough worker
+  ansible.builtin.set_fact:
+    ocp_nvme_local_pvs: "{{ lookup('template', 'openshift-nvme-pvs.j2') | from_json }}"
+
+- name: Refuse to pass through a disk that still backs a boot image
+  ansible.builtin.assert:
+    that:
+      - ocp_nvme_local_pvs | length == 0
+    fail_msg: >-
+      {{ ocp_nvme_node }} still has {{ ocp_nvme_local_pvs | join('; ') }}
+      on the PM1725b after the other boot images were deleted.
+      {{ ocp_os_datasource }} is the image this guest keeps.
+
+- name: Read the current VirtualMachine
+  when: not (destroy_existing_vm | bool)
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - get
+      - vm
+      - "{{ vm_name }}"
+      - -n
+      - "{{ ocp_namespace }}"
+      - -o
+      - json
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_existing_vm
+  failed_when: false
+  changed_when: false
+
+- name: Require the guest to be recreated when its root class changes
+  when:
+    - not (destroy_existing_vm | bool)
+    - ocp_existing_vm.rc | default(1) == 0
+  ansible.builtin.assert:
+    that:
+      - ocp_existing_root_class == ocp_nvme_root_storage_class
+    fail_msg: >-
+      {{ vm_name }} still requests root storage {{ ocp_existing_root_class }}.
+      Rerun with destroy_existing_vm=true so the root disk can move to
+      {{ ocp_nvme_root_storage_class }}.
+  vars:
+    ocp_existing_root_class: >-
+      {{ ((ocp_existing_vm.stdout | from_json).spec.dataVolumeTemplates | default([{}]))[0].spec.storage.storageClassName | default('') }}
+
+- name: Read the current root PV
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - get
+      - pv
+      - "{{ vm_name }}-root-disk"
+      - -o
+      - json
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_root_pv_raw
+  failed_when: false
+  changed_when: false
+
+- name: Clear the recorded root PV
+  ansible.builtin.set_fact:
+    ocp_root_existing_path: ""
+    ocp_root_existing_phase: ""
+    ocp_root_existing_claim: ""
+
+- name: Record the current root PV
+  when: ocp_root_pv_raw.rc == 0
+  ansible.builtin.set_fact:
+    ocp_root_existing_path: "{{ (ocp_root_pv_raw.stdout | from_json).spec.local.path | default('') }}"
+    ocp_root_existing_phase: "{{ (ocp_root_pv_raw.stdout | from_json).status.phase | default('') }}"
+    ocp_root_existing_claim: >-
+      {{ ((ocp_root_pv_raw.stdout | from_json).spec.claimRef.namespace | default(''))
+         ~ '/' ~
+         ((ocp_root_pv_raw.stdout | from_json).spec.claimRef.name | default('')) }}
+
+- name: Inspect disks on the NVMe worker
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - debug
+      - "node/{{ ocp_nvme_node }}"
+      - --
+      - chroot
+      - /host
+      - bash
+      - -c
+      - |
+        echo ###LSBLK
+        lsblk -b -P -o NAME,SIZE,TYPE,TRAN,MOUNTPOINT,FSTYPE,PKNAME
+        echo ###BYID
+        shopt -s nullglob
+        for link in /dev/disk/by-id/*; do
+          [ -L "$link" ] || continue
+          printf '%s %s\n' "${link##*/}" "$(readlink -f "$link")"
+        done
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_root_scan
+  changed_when: false
+  retries: 3
+  delay: 15
+  until: ocp_root_scan.rc == 0
+
+- name: Choose a free PERC disk for the root volume
+  ansible.builtin.command:
+    argv:
+      - bash
+      - "{{ role_path }}/files/openshift_root_disk.sh"
+      - select
+      - "{{ ocp_nvme_root_min_bytes }}"
+    stdin: "{{ ocp_root_scan.stdout }}\n{{ ocp_root_scan.stderr }}"
+  environment:
+    OCP_ROOT_PREFER: "{{ ocp_root_existing_path }}"
+  register: ocp_root_choice
+  changed_when: false
+
+- name: Record the root disk
+  ansible.builtin.set_fact:
+    ocp_root_disk_name: "{{ (ocp_root_choice.stdout | from_json).name }}"
+    ocp_root_disk_path: "{{ (ocp_root_choice.stdout | from_json).path }}"
+    ocp_root_disk_bytes: "{{ (ocp_root_choice.stdout | from_json).bytes }}"
+    ocp_root_storage_class: "{{ ocp_nvme_root_storage_class }}"
+    ocp_root_request_bytes: >-
+      {{ (ocp_root_storage_request | regex_replace('(Gi|Ti)$', '') | int)
+         * (1099511627776 if (ocp_root_storage_request is match('.*Ti$')) else 1073741824) }}
+
+- name: Clear the recorded OS image source
+  ansible.builtin.set_fact:
+    ocp_root_registry:
+      url: ""
+      pull: node
+      secret: ""
+    ocp_root_registry_url: ""
+    ocp_root_registry_pull_method: node
+    ocp_root_registry_secret: ""
+
+- name: Read boot source import crons
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - get
+      - dataimportcron
+      - -n
+      - "{{ ocp_os_datasource_namespace }}"
+      - -o
+      - json
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_import_crons
+  failed_when: false
+  changed_when: false
+
+- name: Record the registry image used for the OS disk
+  when: ocp_import_crons.rc == 0
+  ansible.builtin.set_fact:
+    ocp_root_registry: "{{ lookup('template', 'openshift-root-registry.j2') | from_json }}"
+
+- name: Use that registry image for the root disk
+  when: (ocp_root_registry.url | default('')) | length > 0
+  ansible.builtin.set_fact:
+    ocp_root_registry_url: "{{ ocp_root_registry.url }}"
+    ocp_root_registry_pull_method: "{{ ocp_root_registry.pull | default('node') }}"
+    ocp_root_registry_secret: "{{ ocp_root_registry.secret | default('') }}"
+
+- name: Read the OS image DataSource
+  when: (ocp_root_registry_url | default('')) | length == 0
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - get
+      - datasource
+      - "{{ ocp_os_datasource }}"
+      - -n
+      - "{{ ocp_os_datasource_namespace }}"
+      - -o
+      - json
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_root_datasource
+  changed_when: false
+
+- name: Read the OS image volume size
+  when: (ocp_root_registry_url | default('')) | length == 0
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - get
+      - pvc
+      - "{{ (ocp_root_datasource.stdout | from_json).spec.source.pvc.name }}"
+      - -n
+      - "{{ (ocp_root_datasource.stdout | from_json).spec.source.pvc.namespace | default(ocp_os_datasource_namespace) }}"
+      - -o
+      - jsonpath={.spec.resources.requests.storage}
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_root_source_qty
+  changed_when: false
+
+- name: Record the OS image size
+  when: (ocp_root_registry_url | default('')) | length == 0
+  ansible.builtin.set_fact:
+    ocp_root_source_bytes: >-
+      {{ (ocp_root_source_qty.stdout | trim | regex_replace('(Gi|Ti)$', '') | int)
+         * (1099511627776 if (ocp_root_source_qty.stdout | trim is match('.*Ti$')) else 1073741824) }}
+
+- name: Require the OS image to fit on the PERC disk
+  when: (ocp_root_registry_url | default('')) | length == 0
+  ansible.builtin.assert:
+    that:
+      - (ocp_root_source_bytes | int) <= (ocp_root_disk_bytes | int)
+    fail_msg: >-
+      The {{ ocp_os_datasource }} image is {{ ocp_root_source_qty.stdout | trim }}
+      and {{ ocp_root_disk_path }} is smaller. The root disk cannot be
+      the PM1725b.
+
+- name: Grow the root request so it can hold the OS image
+  when:
+    - (ocp_root_registry_url | default('')) | length == 0
+    - (ocp_root_source_bytes | int) > (ocp_root_request_bytes | int)
+  ansible.builtin.set_fact:
+    ocp_root_storage_request: "{{ ((ocp_root_source_bytes | int + 1073741823) // 1073741824) }}Gi"
+    ocp_root_request_bytes: "{{ ((ocp_root_source_bytes | int + 1073741823) // 1073741824) * 1073741824 }}"
+
+- name: Require the root request to fit on the PERC disk
+  ansible.builtin.assert:
+    that:
+      - (ocp_root_request_bytes | int) <= (ocp_root_disk_bytes | int)
+    fail_msg: >-
+      Root request {{ ocp_root_storage_request }} does not fit on
+      {{ ocp_root_disk_path }}.
+
+- name: Record the root PV capacity
+  ansible.builtin.set_fact:
+    ocp_root_pv_gib: "{{ (ocp_root_disk_bytes | int) // 1073741824 }}"
+
+- name: Refuse to replace a root PV this guest is using
+  when:
+    - ocp_root_pv_raw.rc == 0
+    - ocp_root_existing_phase == 'Bound'
+    - ocp_root_existing_claim != (ocp_namespace ~ '/' ~ vm_name ~ '-root') or ocp_root_existing_path != ocp_root_disk_path
+  ansible.builtin.fail:
+    msg: >-
+      {{ vm_name }}-root-disk is {{ ocp_root_existing_phase }} at
+      {{ ocp_root_existing_path }} for {{ ocp_root_existing_claim }}.
+      Leave that volume, or delete the guest before choosing
+      {{ ocp_root_disk_path }}.
+
+- name: Delete a root PV that cannot be reused
+  when:
+    - ocp_root_pv_raw.rc == 0
+    - ocp_root_existing_phase != 'Bound'
+    - ocp_root_existing_phase != 'Available' or ocp_root_existing_path != ocp_root_disk_path
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - delete
+      - pv
+      - "{{ vm_name }}-root-disk"
+      - --wait=true
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_root_pv_delete
+  changed_when: ocp_root_pv_delete.stdout is search('deleted')
+
+- name: Render the root disk volume
+  ansible.builtin.template:
+    src: openshift-root-disk.yml.j2
+    dest: "/tmp/{{ vm_name }}-root-disk.yml"
+    mode: "0644"
+
+- name: Apply the root disk volume
+  ansible.builtin.command:
+    argv:
+      - "{{ ocp_oc_bin }}"
+      - apply
+      - -f
+      - "/tmp/{{ vm_name }}-root-disk.yml"
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+  register: ocp_root_pv_apply
+  changed_when: "'created' in ocp_root_pv_apply.stdout or 'configured' in ocp_root_pv_apply.stdout"
+
+- name: Copy the guest image pull secret into the VM namespace
+  when: (ocp_root_registry_secret | default('')) | length > 0
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import json, os, subprocess
+        oc = os.environ.get("OCP_OC", "oc")
+        name = os.environ["SECRET_NAME"]
+        src = os.environ["SRC_NS"]
+        dst = os.environ["DST_NS"]
+        raw = subprocess.check_output([oc, "get", "secret", name, "-n", src, "-o", "json"])
+        obj = json.loads(raw)
+        out = {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "type": obj.get("type") or "Opaque",
+            "metadata": {"name": name, "namespace": dst},
+            "data": obj.get("data") or {},
+        }
+        if not out["data"]:
+            raise SystemExit("pull secret %s has no data" % name)
+        subprocess.run([oc, "apply", "-f", "-"], input=json.dumps(out).encode(), check=True)
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+    OCP_OC: "{{ ocp_oc_bin }}"
+    SECRET_NAME: "{{ ocp_root_registry_secret }}"
+    SRC_NS: "{{ ocp_os_datasource_namespace }}"
+    DST_NS: "{{ ocp_namespace }}"
+  register: ocp_root_secret_copy
+  changed_when: true
+
+- name: Show the root disk
+  ansible.builtin.debug:
+    msg: >-
+      Root disk is {{ ocp_root_disk_name }} at {{ ocp_root_disk_path }}
+      ({{ ocp_root_pv_gib }}Gi volume, {{ ocp_root_storage_request }} request)
+      on {{ ocp_nvme_node }}, class {{ ocp_root_storage_class }}.
+      Image {{ ocp_root_registry_url if (ocp_root_registry_url | length > 0) else ocp_os_datasource }}.
+      The PM1725b stays the passthrough device.

@@ -38,7 +38,8 @@ the lab KVM guest (2 sockets, 19 cores, 2 threads, 274 GiB, 2 NUMA nodes).
 | `ocp_data_backend` | `ceph` | `ceph` keeps the blank data PVC. `nvme` passes the worker PM1725b through instead |
 | `ocp_nvme_node` | empty | Required for `nvme`. `kubernetes.io/hostname` of the one worker that gives up its NVMe |
 | `ocp_data_disk_size` | `300Gi` | Blank data PVC when `ocp_data_backend=ceph` |
-| `ocp_storage_class` | `ocs-storagecluster-ceph-rbd` | Root PVC, and the data PVC when `ocp_data_backend=ceph` |
+| `ocp_storage_class` | `ocs-storagecluster-ceph-rbd` | Root PVC when `ocp_data_backend=ceph`, and the data PVC. With `nvme`, the root PVC uses `ocp_nvme_root_storage_class` on a free PERC disk |
+| `ocp_nvme_root_storage_class` | `sap-vm-root` | Static local volume for the root disk when `ocp_data_backend=nvme` |
 | `ocp_volume_mode` | `Block` | Raw block volume, so `cache=none` and `io=native` are valid |
 | `ocp_os_datasource` | `rhel10` | CDI DataSource for the root disk |
 | `ocp_os_datasource_namespace` | `openshift-virtualization-os-images` | DataSource namespace |
@@ -80,7 +81,11 @@ if the numbers do not multiply out, or if memory is not a whole number of
 - `ocp_data_backend=nvme` does not create that PVC. The guest gets the
   worker's NVMe controller (`144D:A822`, the Dell PM1725b) as a PCI
   device and sees `/dev/nvme0n1`, which is what
-  `install_sap_hana.yml` partitions. The root disk stays on Ceph.
+  `install_sap_hana.yml` partitions. The root disk is a virtio volume on
+  a free PERC disk on that same worker (`ocp_nvme_root_storage_class`).
+  The PM1725b remains the PCI device. Before the guest is created, the
+  play disables every boot-source import other than `rhel10` and deletes
+  those images so their NVMe disks are released.
 - Cloud-init is the same user-data as the KVM guest (root password, guest
   repos from `guest_image_compose_url`, latency cmdline). The password is
   stored in a Secret in `ocp_namespace`.

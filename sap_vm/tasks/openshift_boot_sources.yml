@@ -1,0 +1,27 @@
+# OpenShift Virtualization imports every enabled boot source onto its own
+# disk. This guest uses ocp_os_datasource. Other imports are disabled and
+# their images are deleted before the VirtualMachine is created.
+
+- name: Remove boot sources other than {{ ocp_os_datasource }}
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ role_path }}/files/openshift_boot_sources.py"
+      - apply
+  environment:
+    KUBECONFIG: "{{ ocp_kubeconfig }}"
+    OCP_OC: "{{ ocp_oc_bin }}"
+    OCP_HCO_NAMESPACE: "{{ ocp_hco_namespace }}"
+    OCP_HCO_NAME: "{{ ocp_hco_name }}"
+    OCP_OS_NAMESPACE: "{{ ocp_os_datasource_namespace }}"
+    OCP_OS_DATASOURCE: "{{ ocp_os_datasource }}"
+  register: ocp_boot_cleanup
+  changed_when: "'removed' in (ocp_boot_cleanup.stdout | default(''))"
+  retries: 10
+  delay: 15
+  until: ocp_boot_cleanup.rc == 0
+  failed_when: ocp_boot_cleanup.rc | default(1) not in [0, 2]
+
+- name: Show boot source cleanup
+  ansible.builtin.debug:
+    msg: "{{ ocp_boot_cleanup.stdout }}"

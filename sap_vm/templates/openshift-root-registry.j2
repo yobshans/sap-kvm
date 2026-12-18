@@ -1,0 +1,16 @@
+{%- set ns = namespace(url='', pull='node', secret='') -%}
+{%- for item in (ocp_import_crons.stdout | from_json)['items'] | default([]) -%}
+{%- set managed = item.spec.managedDataSource | default('') -%}
+{%- set cron_name = item.metadata.name | default('') -%}
+{%- if managed == ocp_os_datasource or cron_name == (ocp_os_datasource ~ '-image-cron') -%}
+{%- set reg = item.spec.template.spec.source.registry | default({}) -%}
+{%- set ns.url = reg.url | default('') -%}
+{%- set ns.pull = reg.pullMethod | default('node', true) -%}
+{%- if reg.secretRef is mapping -%}
+{%- set ns.secret = reg.secretRef.name | default('') -%}
+{%- else -%}
+{%- set ns.secret = reg.secretRef | default('', true) -%}
+{%- endif -%}
+{%- endif -%}
+{%- endfor -%}
+{{ {'url': ns.url, 'pull': ns.pull, 'secret': ns.secret} | to_json }}

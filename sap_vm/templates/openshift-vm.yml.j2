@@ -22,12 +22,24 @@ spec:
     - metadata:
         name: {{ vm_name }}-root
       spec:
+{% if (ocp_root_registry_url | default('')) | length > 0 %}
+        source:
+          registry:
+            url: {{ ocp_root_registry_url | to_json }}
+{% if (ocp_root_registry_pull_method | default('')) | length > 0 %}
+            pullMethod: {{ ocp_root_registry_pull_method }}
+{% endif %}
+{% if (ocp_root_registry_secret | default('')) | length > 0 %}
+            secretRef: {{ ocp_root_registry_secret | to_json }}
+{% endif %}
+{% else %}
         sourceRef:
           kind: DataSource
           name: {{ ocp_os_datasource }}
           namespace: {{ ocp_os_datasource_namespace }}
+{% endif %}
         storage:
-          storageClassName: {{ ocp_storage_class }}
+          storageClassName: {{ ocp_root_storage_class | default(ocp_storage_class) }}
           volumeMode: {{ ocp_volume_mode }}
           accessModes:
             - {{ ocp_access_mode }}

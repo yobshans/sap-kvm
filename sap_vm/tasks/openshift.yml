@@ -56,7 +56,7 @@
       - "vCPUs: {{ vm_vcpus }} ({{ vm_sockets }} sockets x {{ vm_cores_per_socket }} cores x {{ vm_threads_per_core }} threads)"
       - "memory: {{ vm_memory_mib }} MiB ({{ (vm_memory_mib | int) // 1024 }}Gi, {{ vm_numa_nodes }} NUMA nodes x {{ vm_numa_memory_mib }} MiB)"
       - >-
-        disks: root {{ ocp_root_storage_request }} on {{ ocp_storage_class }},
+        disks: root {{ ocp_root_storage_request }} on {{ ocp_nvme_root_storage_class if ocp_data_backend == 'nvme' else ocp_storage_class }},
         data {{ ocp_nvme_pci_selector ~ ' on ' ~ ocp_nvme_node
         if ocp_data_backend == 'nvme'
         else ocp_data_storage_request ~ ' on ' ~ ocp_storage_class }}
@@ -159,6 +159,13 @@
   when: destroy_existing_vm | bool
   register: ocp_delete
   changed_when: ocp_delete.stdout is search('deleted')
+
+- name: Remove boot sources other than the guest image
+  ansible.builtin.include_tasks: openshift_boot_sources.yml
+
+- name: Place the NVMe guest root disk on a local PERC disk
+  ansible.builtin.include_tasks: openshift_root_disk.yml
+  when: ocp_data_backend == 'nvme'
 
 - name: Render cloud-init user-data
   ansible.builtin.set_fact:
@@ -333,5 +340,5 @@
     guest_ssh_wait_timeout: 900
     vm_nvme: "{{ ocp_data_backend == 'nvme' }}"
     vm_nvme_hostdevs: "{{ [{'addr': ocp_nvme_node ~ ' ' ~ ocp_nvme_pci_selector}] if ocp_data_backend == 'nvme' else [] }}"
-    vm_disk_active_path: "pvc/{{ vm_name }}-root ({{ ocp_storage_class }})"
+    vm_disk_active_path: "pvc/{{ vm_name }}-root ({{ ocp_root_storage_class | default(ocp_storage_class) }} {{ ocp_root_disk_path | default('') }})"
     vm_data_disk_path: "{{ 'NVMe ' ~ ocp_nvme_pci_selector if ocp_data_backend == 'nvme' else 'pvc/' ~ vm_name ~ '-data (' ~ ocp_storage_class ~ ')' }}"

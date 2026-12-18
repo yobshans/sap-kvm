@@ -1,0 +1,17 @@
+{%- set ns = namespace(found=[]) -%}
+{%- for item in (ocp_all_pvs.stdout | from_json)['items'] | default([]) -%}
+{%- set path = item.spec.local.path | default(item.spec.hostPath.path | default('')) -%}
+{%- set hit = namespace(on_node=false) -%}
+{%- for term in item.spec.nodeAffinity.required.nodeSelectorTerms | default([]) -%}
+{%- for expr in term.matchExpressions | default([]) -%}
+{%- if expr.key | default('') == 'kubernetes.io/hostname' and (ocp_nvme_node in (expr.values | default([]))) -%}
+{%- set hit.on_node = true -%}
+{%- endif -%}
+{%- endfor -%}
+{%- endfor -%}
+{%- if hit.on_node and ('nvme' in path) -%}
+{%- set claim = (item.spec.claimRef.namespace | default('')) ~ '/' ~ (item.spec.claimRef.name | default('')) -%}
+{%- set ns.found = ns.found + [item.metadata.name ~ ' ' ~ claim ~ ' ' ~ path] -%}
+{%- endif -%}
+{%- endfor -%}
+{{ ns.found | to_json }}

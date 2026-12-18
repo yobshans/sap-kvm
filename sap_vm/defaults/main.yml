@@ -356,10 +356,14 @@ ocp_access_mode: ReadWriteOnce
 # ceph: root and HANA data are both RBD PVCs. /hana/data and /hana/log then
 # share one virtio disk, and every commit waits for three replicas.
 # nvme: pass the worker's Dell PM1725b through, same as KVM vm_nvme=true.
-# The guest sees /dev/nvme0n1. Set ocp_nvme_node to that worker's
-# kubernetes.io/hostname. Remove its Ceph OSD first; this play will not
-# delete an OSD, and it binds vfio only on that node.
+# The guest sees /dev/nvme0n1. The root PVC cannot use that disk. It is a
+# static local volume on a free PERC disk of at least ocp_nvme_root_min_bytes
+# on ocp_nvme_node. Set ocp_nvme_node to that worker's kubernetes.io/hostname.
+# Remove its Ceph OSD first; this play will not delete an OSD, and it binds
+# vfio only on that node.
 ocp_data_backend: ceph
+ocp_nvme_root_storage_class: sap-vm-root
+ocp_nvme_root_min_bytes: 1000000000000
 ocp_nvme_node: ""
 ocp_nvme_role: sap-vm-nvme
 ocp_nvme_pci_selector: "144D:A822"
